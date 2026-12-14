@@ -552,21 +552,24 @@ async function start(el, o, api, resolveReady) {
   // The check covers the camera's whole pointer range, so moving the mouse never reveals a letter
   // that is waiting to come in.
   const POSES = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
+  const NAME_Y = 0.42; // middle of the name and plinth, as a share of the room above the buttons
   function frame(w, h) {
     aimCamera(camera, TARGET, CAM_DIR, UP, baseDist, 0, 0, 0, 0, tmpV);
     camera.view = null;
     centerName(camera, namePts, tmpV);
-    // On short screens the plinth would run into the page's own buttons under the hero, so raise
-    // the picture just enough to keep a clear gap (never so far that the name nears the top).
-    if (avoidEls.length) {
-      const top0 = el.getBoundingClientRect().top;
-      const limit = Math.min(...avoidEls.map((a) => a.getBoundingClientRect().top - top0)) - Math.max(20, h * 0.04);
-      let low = -Infinity, high = Infinity;
-      for (const p of basePts) { tmpV.copy(p).project(camera); low = Math.max(low, ((1 - tmpV.y) / 2) * h); }
-      for (const p of namePts) { tmpV.copy(p).project(camera); high = Math.min(high, ((1 - tmpV.y) / 2) * h); }
-      const lift = Math.min(Math.max(0, low - limit), Math.max(0, high - h * 0.12));
-      if (lift > 0.5) camera.setViewOffset(w, h, 0, lift, w, h);
-    }
+    // Place the name and its plinth in the upper part of the space above the page's own buttons
+    // (or of the whole hero when there are none): this slides the picture up or down without
+    // changing the view, so the name stays centered left to right.
+    const top0 = el.getBoundingClientRect().top;
+    const room = avoidEls.length ? Math.min(...avoidEls.map((a) => a.getBoundingClientRect().top - top0)) : h;
+    const limit = room - Math.max(20, h * 0.04); // the plinth stays this far above the buttons
+    let low = -Infinity, high = Infinity;
+    for (const p of basePts) { tmpV.copy(p).project(camera); low = Math.max(low, ((1 - tmpV.y) / 2) * h); }
+    for (const p of namePts) { tmpV.copy(p).project(camera); high = Math.min(high, ((1 - tmpV.y) / 2) * h); }
+    let lift = (high + low) / 2 - room * NAME_Y;
+    lift = Math.max(lift, low - limit);           // keep clear of the buttons
+    lift = Math.min(lift, high - h * 0.1);        // never closer than 10% to the top
+    if (Math.abs(lift) > 0.5) camera.setViewOffset(w, h, 0, lift, w, h);
     lettersPlaced = false;
     if (T < INTRO_END) placeLetters(); // only needed while the intro plays; replay() redoes it
     aimCamera(camera, TARGET, CAM_DIR, UP, baseDist, 0, 0, 0, 0, tmpV);
