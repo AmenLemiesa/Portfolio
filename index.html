@@ -32,7 +32,11 @@
     </div>
 </div>
 <body>
-    <section class="hero-section" id = "hero">
+    <section class="hero-section has-3d" id = "hero">
+        <!-- 3D logo (js/hero3d.js). If WebGL is missing the SVG logo below shows instead. -->
+        <div id="hero3d" data-hero3d data-mobile="3d"
+             data-model="assets/3d/monolith.glb"
+             data-model-fallback="assets/3d/monolith-plain.glb"></div>
         <div class="logo-container">
             <svg class="logo-svg" viewBox="0 0 860 300" xmlns="http://www.w3.org/2000/svg">
                 <!-- Letter A (first letter) -->
@@ -74,7 +78,6 @@
     </section>
     <section id="about" class="nav-section">
         <div class="section-content">
-          <h2 class="section-title">About Me</h2>
           <div class="section__text">
             <div class="about-left">
                 <div class="typing-container" id="typing-line-1">
@@ -93,28 +96,6 @@
                     <div class="btn-container">
                       <a href="assets/RESUME.pdf" class="section-cta" target="_blank" rel="noopener noreferrer">Download Resume</a>
                       <a href="#projects" class="btn-secondary">View Projects</a>
-                    </div>
-                </div>
-            </div>
-            <div class="about-right">
-                <div class="typing-container" id="typing-line-6">
-                    <div class="stats-grid">
-                        <div class="stat-item">
-                            <span class="stat-number">2nd</span>
-                            <span class="stat-label">Year Student</span>
-                        </div>
-                        <div class="stat-item">
-                            <span class="stat-number">CS</span>
-                            <span class="stat-label">Major</span>
-                        </div>
-                        <div class="stat-item">
-                            <span class="stat-number">2 x</span>
-                            <span class="stat-label">Active Research</span>
-                        </div>
-                        <div class="stat-item">
-                            <span class="stat-number">∞</span>
-                            <span class="stat-label">Learning</span>
-                        </div>
                     </div>
                 </div>
                 <div class="typing-container" id="typing-line-7">
@@ -136,6 +117,15 @@
                 What I'm currently working on - a collection of ongoing experiments and solutions to my problems.
             </p>
             <div class="projects-grid">
+                <a href="https://github.com/AmenLemiesa/DemoRecorder" target="_blank" rel="noopener noreferrer" style="text-decoration: none; color: inherit;">
+                  <div class="project-box">
+                      <div class="project-title">DemoRecorder</div>
+                      <div class="project-description">
+                        - turn screen recordings into polished demo videos
+                      </div>
+                      <div class="project-status">Active</div>
+                  </div>
+                </a>
                 <a href="https://github.com/AmenLemiesa/GuitarGod" target="_blank" rel="noopener noreferrer" style="text-decoration: none; color: inherit;">
                   <div class="project-box">
                       <div class="project-title">Guitar God</div>
@@ -229,5 +219,12 @@
         </div>
     </section>
     <script src="js/main.js" defer></script>
+    <script type="importmap">
+    { "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    } }
+    </script>
+    <script type="module" src="js/hero3d.js"></script>
 </body>
 </html> 
