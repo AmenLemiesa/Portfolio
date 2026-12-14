@@ -14,6 +14,7 @@
  * Options (data attributes):
  *   data-mobile="poster" (default) shows the poster on phones, "3d" runs the scene there too
  *   data-autostart="false" waits for hero.replay() instead of playing the intro on load
+ *   data-avoid=".controls" keeps the logo and its plinth above these elements (a selector)
  *
  * API: window.hero3d.replay(), .toggle(letterName), .ready (Promise)
  * Fires "hero3d:ready" and "hero3d:fallback" events on the container.
@@ -61,6 +62,74 @@ const easeOutExpo = (t) => (t >= 1 ? 1 : 1 - Math.pow(2, -10 * t));
 const easeInOut = (t) => t * t * (3 - 2 * t);
 const damp = (a, b, k, dt) => a + (b - a) * (1 - Math.exp(-k * dt));
 
+// ------------------------------------------------------------ camera helpers (pure, so they can be tested outside a browser)
+// Put the camera `dist` from the target along `dir`, turned by `yaw` about the vertical and tilted by `pitch`.
+export function aimCamera(camera, target, dir, up, dist, yaw, pitch, lookX, lookY, tmp) {
+  tmp.copy(dir).applyAxisAngle(up, yaw);
+  tmp.y += pitch;
+  tmp.normalize().multiplyScalar(dist);
+  camera.position.copy(target).add(tmp);
+  camera.lookAt(target.x + lookX, target.y + lookY, target.z);
+  camera.updateMatrixWorld();
+}
+
+// The camera sees the logo from the left, so perspective alone leaves the name a little left of
+// center. Slide the lens sideways (like a tilt-shift lens) until the name's left and right edges
+// are the same distance from the sides of the screen. The view direction does not change.
+export function centerName(camera, points, tmp) {
+  camera.filmOffset = 0;
+  camera.updateProjectionMatrix();
+  let lo = Infinity, hi = -Infinity;
+  for (const p of points) {
+    tmp.copy(p).project(camera);
+    if (tmp.x < lo) lo = tmp.x;
+    if (tmp.x > hi) hi = tmp.x;
+  }
+  const c = (lo + hi) / 2;
+  camera.filmOffset = c * camera.aspect * Math.tan((camera.fov * Math.PI) / 360) * camera.getFilmWidth();
+  camera.updateProjectionMatrix();
+  return c;
+}
+
+// 26 directions around a ball, used to test whether a whole letter is out of view
+const BALL = [];
+for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) {
+  if (x || y || z) { const l = Math.hypot(x, y, z); BALL.push([x / l, y / l, z / l]); }
+}
+
+// True when a ball (a letter at any spin) is completely outside the picture: past one edge of
+// the screen, or behind the camera.
+export function ballOutOfView(camera, cx, cy, cz, r, tmp) {
+  let behind = 0, left = 0, right = 0, below = 0, above = 0;
+  for (const d of BALL) {
+    tmp.set(cx + d[0] * r, cy + d[1] * r, cz + d[2] * r).applyMatrix4(camera.matrixWorldInverse);
+    if (tmp.z > -camera.near) { behind++; continue; }
+    tmp.applyMatrix4(camera.projectionMatrix);
+    if (tmp.x < -1) left++;
+    if (tmp.x > 1) right++;
+    if (tmp.y < -1) below++;
+    if (tmp.y > 1) above++;
+  }
+  const n = BALL.length;
+  if (behind) return behind === n;
+  return left === n || right === n || below === n || above === n;
+}
+
+// How far along `dir` a letter has to start so that neither it nor its reflection in the floor
+// (the plane y = floorY) can be seen.
+export function offscreenDistance(camera, center, r, dir, floorY, tmp) {
+  const out = (t) => {
+    const x = center.x + dir.x * t, y = center.y + dir.y * t, z = center.z + dir.z * t;
+    return ballOutOfView(camera, x, y, z, r, tmp) && ballOutOfView(camera, x, 2 * floorY - y, z, r, tmp);
+  };
+  for (let t = 0; t < 60; t += 1) {
+    if (!out(t)) continue;
+    for (let u = Math.max(0, t - 1); u < t; u += 0.1) if (out(u)) return u; // refine to a tenth
+    return t;
+  }
+  return 60;
+}
+
 export function mount(el, opts = {}) {
   injectCSS();
   el.classList.add("h3d");
@@ -70,6 +139,7 @@ export function mount(el, opts = {}) {
     poster: el.dataset.poster || opts.poster || "",
     mobile: el.dataset.mobile || opts.mobile || "poster",
     autostart: (el.dataset.autostart || "true") !== "false",
+    avoid: el.dataset.avoid || opts.avoid || "",
   };
 
   let poster = el.querySelector(".h3d-poster");
@@ -128,7 +198,7 @@ async function start(el, o, api, resolveReady) {
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
   renderer.setClearColor(0x000000, 1);
   renderer.toneMapping = THREE.AgXToneMapping;
-  renderer.toneMappingExposure = 0.95;
+  renderer.toneMappingExposure = 0.95; // EXPOSURE, dimmed while scrolling away
   const canvas = renderer.domElement;
   canvas.setAttribute("aria-hidden", "true");
   el.appendChild(canvas);
@@ -145,7 +215,9 @@ async function start(el, o, api, resolveReady) {
   const camera = new THREE.PerspectiveCamera(33, 16 / 9, 0.1, 80);
   const TARGET = new THREE.Vector3(0.1, 0.75, -0.3);
   const CAM_DIR = new THREE.Vector3(-2.3, 1.85, 10.1).normalize(); // same view as the Blender poster
-  const lookAt = TARGET.clone();
+  const UP = new THREE.Vector3(0, 1, 0);
+  const EXPOSURE = 0.95;
+  const tmpV = new THREE.Vector3();
   let baseDist = 10.4;
 
   // ------------------------------------------------------------ model
@@ -175,7 +247,7 @@ async function start(el, o, api, resolveReady) {
     const L = {
       name, g, i: letters.length,
       rest: g.position.clone(), restQ: g.quaternion.clone(), restS: g.scale.clone(),
-      off: new THREE.Vector3((R() - 0.5) * 5, 1.2 + R() * 3.2, 2.5 + R() * 4.5),
+      jitter: new THREE.Vector3(R() - 0.5, R(), R()), off: new THREE.Vector3(), dir: new THREE.Vector3(), center: new THREE.Vector3(), radius: 1,
       spin: new THREE.Quaternion().setFromEuler(new THREE.Euler((R() - 0.5) * 5, (R() - 0.5) * 5, (R() - 0.5) * 4)),
       drift: new THREE.Vector3((R() - 0.5) * 2.4, 0.4 + R() * 1.4, 1.2 + R() * 2.6),
       driftQ: new THREE.Quaternion().setFromEuler(new THREE.Euler((R() - 0.5) * 1.2, (R() - 0.5) * 1.6, (R() - 0.5) * 0.8)),
@@ -198,6 +270,37 @@ async function start(el, o, api, resolveReady) {
       if (!pickables.includes(m)) pickables.push(m); // edges are clickable too
     });
     letters.push(L);
+  }
+
+  // ------------------------------------------------------------ framing data
+  // Points on every letter at rest (to center the name) and a ball around each letter (to start
+  // it off screen). Each letter drops in from above, leaning outward on its side of the name.
+  root.updateMatrixWorld(true);
+  const namePts = [];
+  const nameBox = new THREE.Box3();
+  for (const L of letters) {
+    const box = new THREE.Box3();
+    L.g.traverse((m) => {
+      if (!m.isMesh) return;
+      const a = m.geometry.attributes.position;
+      const step = Math.max(1, Math.floor(a.count / 300));
+      for (let k = 0; k < a.count; k += step) namePts.push(new THREE.Vector3().fromBufferAttribute(a, k).applyMatrix4(m.matrixWorld));
+      box.expandByObject(m);
+    });
+    box.getCenter(L.center);
+    L.radius = box.getSize(new THREE.Vector3()).length() / 2;
+    nameBox.union(box);
+  }
+  const basePts = [];
+  ["Plinth", "MaizeStrip", "PlinthTicks"].forEach((n) => { const b = byName(n); b && b.traverse((m) => {
+    if (!m.isMesh) return;
+    const a = m.geometry.attributes.position;
+    for (let k = 0; k < a.count; k++) basePts.push(new THREE.Vector3().fromBufferAttribute(a, k).applyMatrix4(m.matrixWorld));
+  }); });
+  const nameMid = (nameBox.min.x + nameBox.max.x) / 2, nameHalf = Math.max(0.01, (nameBox.max.x - nameBox.min.x) / 2);
+  for (const L of letters) {
+    const side = (L.center.x - nameMid) / nameHalf;
+    L.dir.set(side * 0.5 + L.jitter.x * 0.3, 0.9 + L.jitter.y * 0.3, 0.15 + L.jitter.z * 0.35).normalize();
   }
 
   // fixed pieces
@@ -435,12 +538,52 @@ async function start(el, o, api, resolveReady) {
     camera.fov = THREE.MathUtils.radToDeg(Math.min(THREE.MathUtils.degToRad(72), Math.max(THREE.MathUtils.degToRad(33), vFromH)));
     const hfov = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) * aspect);
     baseDist = Math.max(10.4, 5.6 / Math.tan(hfov / 2));
-    camera.updateProjectionMatrix();
+    frame(w, h);
     pointMat.uniforms.uPixel.value = h * dpr / 900;
     floor.getRenderTarget().setSize(Math.round(w * dpr * 0.6), Math.round(h * dpr * 0.6));
     if (!running) renderOnce();
   }
-  new ResizeObserver(resize).observe(el);
+  const avoidEls = o.avoid ? [...document.querySelectorAll(o.avoid)] : [];
+  const ro = new ResizeObserver(() => resize());
+  ro.observe(el);
+  avoidEls.forEach((a) => ro.observe(a));
+
+  // Center the name, then work out where each letter starts so that it begins fully off screen.
+  // The check covers the camera's whole pointer range, so moving the mouse never reveals a letter
+  // that is waiting to come in.
+  const POSES = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
+  function frame(w, h) {
+    aimCamera(camera, TARGET, CAM_DIR, UP, baseDist, 0, 0, 0, 0, tmpV);
+    camera.view = null;
+    centerName(camera, namePts, tmpV);
+    // On short screens the plinth would run into the page's own buttons under the hero, so raise
+    // the picture just enough to keep a clear gap (never so far that the name nears the top).
+    if (avoidEls.length) {
+      const top0 = el.getBoundingClientRect().top;
+      const limit = Math.min(...avoidEls.map((a) => a.getBoundingClientRect().top - top0)) - Math.max(20, h * 0.04);
+      let low = -Infinity, high = Infinity;
+      for (const p of basePts) { tmpV.copy(p).project(camera); low = Math.max(low, ((1 - tmpV.y) / 2) * h); }
+      for (const p of namePts) { tmpV.copy(p).project(camera); high = Math.min(high, ((1 - tmpV.y) / 2) * h); }
+      const lift = Math.min(Math.max(0, low - limit), Math.max(0, high - h * 0.12));
+      if (lift > 0.5) camera.setViewOffset(w, h, 0, lift, w, h);
+    }
+    lettersPlaced = false;
+    if (T < INTRO_END) placeLetters(); // only needed while the intro plays; replay() redoes it
+    aimCamera(camera, TARGET, CAM_DIR, UP, baseDist, 0, 0, 0, 0, tmpV);
+  }
+  let lettersPlaced = false;
+  function placeLetters() {
+    const floorY = floor.position.y;
+    for (const L of letters) {
+      let t = 0;
+      for (const [px, py] of POSES) {
+        aimCamera(camera, TARGET, CAM_DIR, UP, baseDist, px * 0.22, py * -0.08, px * 0.25, 0, tmpV);
+        t = Math.max(t, offscreenDistance(camera, L.center, L.radius, L.dir, floorY, tmpV));
+      }
+      L.off.copy(L.dir).multiplyScalar(t * 1.08 + 0.4);
+    }
+    lettersPlaced = true;
+  }
 
   // ------------------------------------------------------------ input
   const pointer = new THREE.Vector2(0, 0), pSmooth = new THREE.Vector2(0, 0);
@@ -470,15 +613,15 @@ async function start(el, o, api, resolveReady) {
   // ------------------------------------------------------------ timeline
   let T = o.autostart ? 0 : -1e9;      // intro clock (s)
   let scanT = -10;                     // scan clock (s)
-  const INTRO_END = 0.25 + (letters.length - 1) * 0.14 + 1.25;
+  const FLY = 1.5; // seconds for each letter to fly in
+  const INTRO_END = 0.25 + (letters.length - 1) * 0.14 + FLY;
   let nextScan = INTRO_END + 0.35;
   if (reduced) T = 999;
 
-  api.replay = () => { T = 0; nextScan = INTRO_END + 0.35; letters.forEach((L) => (L.activeTarget = 0)); wake(); };
+  api.replay = () => { if (!lettersPlaced) { placeLetters(); aimCamera(camera, TARGET, CAM_DIR, UP, baseDist, 0, 0, 0, 0, tmpV); } T = 0; nextScan = INTRO_END + 0.35; letters.forEach((L) => (L.activeTarget = 0)); wake(); };
   api.toggle = (n) => { const L = letters.find((x) => x.name === n); if (L) { L.activeTarget = L.activeTarget ? 0 : 1; wake(); } };
 
-  const UP = new THREE.Vector3(0, 1, 0);
-  const tmpV = new THREE.Vector3(), tmpQ = new THREE.Quaternion(), idQ = new THREE.Quaternion();
+  const tmpQ = new THREE.Quaternion(), idQ = new THREE.Quaternion();
   let time = 0;
 
   function update(dt) {
@@ -489,13 +632,10 @@ async function start(el, o, api, resolveReady) {
     const ex = easeInOut(scrollP);
 
     // camera: orbit a little with the pointer, rise and pull back with scroll
-    const yaw = pSmooth.x * 0.22 + ex * 0.25, pitch = pSmooth.y * -0.08 + ex * 0.22;
-    tmpV.copy(CAM_DIR).applyAxisAngle(UP, yaw);
-    tmpV.y += pitch;
-    tmpV.normalize().multiplyScalar(baseDist * (1 + ex * 0.35));
-    camera.position.copy(TARGET).add(tmpV);
-    lookAt.set(TARGET.x + pSmooth.x * 0.25, TARGET.y + ex * 0.6, TARGET.z);
-    camera.lookAt(lookAt);
+    aimCamera(camera, TARGET, CAM_DIR, UP, baseDist * (1 + ex * 0.35),
+      pSmooth.x * 0.22 + ex * 0.25, pSmooth.y * -0.08 + ex * 0.22, pSmooth.x * 0.25, ex * 0.6, tmpV);
+    // the scene sinks into darkness as the page scrolls on to the introduction
+    renderer.toneMappingExposure = EXPOSURE * (1 - 0.75 * ex);
 
     // hover pick
     hovered = null;
@@ -509,8 +649,8 @@ async function start(el, o, api, resolveReady) {
     // letters
     for (const L of letters) {
       const st = 0.25 + L.i * 0.14;
-      const k = easeOutExpo(clamp((T - st) / 1.25));
-      const land = st + 1.25 * 0.55;
+      const k = easeOutExpo(clamp((T - st) / FLY));
+      const land = st + FLY * 0.5;
       L.hover = damp(L.hover, hovered === L ? 1 : 0, 10, dt);
       L.active = damp(L.active, L.activeTarget, 8, dt);
       const bob = reduced ? 0 : Math.sin(time * 1.1 + L.i * 0.7) * 0.012;
@@ -521,10 +661,10 @@ async function start(el, o, api, resolveReady) {
       L.g.quaternion.copy(L.restQ).premultiply(tmpQ);
       tmpQ.copy(idQ).slerp(L.driftQ, ex);
       L.g.quaternion.premultiply(tmpQ);
-      const s = 0.35 + 0.65 * k;
+      const s = 0.6 + 0.4 * k;
       L.g.scale.copy(L.restS).multiplyScalar(s);
       const flash = T > land ? Math.exp(-(T - land) * 3.5) : 0;
-      if (L.edge) L.edge.emissiveIntensity = (k < 0.4 ? 0 : L.edgeBase * (0.35 + 0.65 * k)) * (1 + flash * 1.2 + L.hover * 0.5);
+      if (L.edge) L.edge.emissiveIntensity = L.edgeBase * easeInOut(clamp((k - 0.3) / 0.6)) * (1 + flash * 1.2 + L.hover * 0.5);
       if (L.face) {
         L.face.emissiveIntensity = flash * 0.25 + L.active * 1.4 + L.hover * 0.05;
       }
@@ -608,5 +748,5 @@ async function start(el, o, api, resolveReady) {
 }
 
 // auto-mount
-const auto = document.querySelector("[data-hero3d]");
+const auto = typeof document !== "undefined" && document.querySelector("[data-hero3d]");
 if (auto) window.hero3d = mount(auto);
