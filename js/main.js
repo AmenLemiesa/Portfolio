@@ -112,7 +112,6 @@ async function triggerAboutAnimation() {
         { id: 'typing-line-2', typewriterId: 'typewriter-2', text: 'Amen Lemiesa' },
         { id: 'typing-line-3', typewriterId: 'typewriter-3', text: 'Computer Science Student at the University of <span class="maize-glow">Michigan</span>' },
         { id: 'typing-line-5' },
-        { id: 'typing-line-6' },
         { id: 'typing-line-7' }
     ];
     
