@@ -84,6 +84,7 @@ animationBtn.addEventListener('click', () => {
 function typeWriter(elementId, text, speed = 50) {
     return new Promise((resolve) => {
         const element = document.getElementById(elementId);
+        element.dataset.typing = '1';
         let i = 0;
         
         function type() {
@@ -93,6 +94,7 @@ function typeWriter(elementId, text, speed = 50) {
                 setTimeout(type, speed);
             } else {
                 element.classList.add('typing-done');
+                element.style.minHeight = '';
                 resolve();
             }
         }
@@ -103,14 +105,39 @@ function typeWriter(elementId, text, speed = 50) {
 // About Section Typing Animation
 let aboutAnimationTriggered = false;
 
+const TYPED_LINES = {
+    'typewriter-1': 'Hello, I\'m',
+    'typewriter-2': 'Amen Lemiesa',
+    'typewriter-3': 'Computer Science Student at the University of <span class="maize-glow">Michigan</span>'
+};
+
+// Hold the room each typed line will need, so the page does not move while the text types in.
+function reserveTypedSpace() {
+    Object.entries(TYPED_LINES).forEach(([id, html]) => {
+        const element = document.getElementById(id);
+        if (!element || element.dataset.typing) return;
+        element.style.minHeight = '';
+        element.innerHTML = html;
+        element.style.minHeight = element.offsetHeight + 'px';
+        element.innerHTML = '';
+    });
+}
+reserveTypedSpace();
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(reserveTypedSpace);
+let reserveFrame = 0;
+window.addEventListener('resize', () => {
+    cancelAnimationFrame(reserveFrame);
+    reserveFrame = requestAnimationFrame(reserveTypedSpace);
+});
+
 async function triggerAboutAnimation() {
     if (aboutAnimationTriggered) return;
     aboutAnimationTriggered = true;
     
     const lines = [
-        { id: 'typing-line-1', typewriterId: 'typewriter-1', text: 'Hello, I\'m' },
-        { id: 'typing-line-2', typewriterId: 'typewriter-2', text: 'Amen Lemiesa' },
-        { id: 'typing-line-3', typewriterId: 'typewriter-3', text: 'Computer Science Student at the University of <span class="maize-glow">Michigan</span>' },
+        { id: 'typing-line-1', typewriterId: 'typewriter-1', text: TYPED_LINES['typewriter-1'] },
+        { id: 'typing-line-2', typewriterId: 'typewriter-2', text: TYPED_LINES['typewriter-2'] },
+        { id: 'typing-line-3', typewriterId: 'typewriter-3', text: TYPED_LINES['typewriter-3'] },
         { id: 'typing-line-5' },
         { id: 'typing-line-7' }
     ];
@@ -137,6 +164,7 @@ async function triggerAboutAnimation() {
 function typeWriterHTML(elementId, html, speed = 50) {
     return new Promise((resolve) => {
         const element = document.getElementById(elementId);
+        element.dataset.typing = '1';
         let i = 0;
         let tag = false;
         let temp = '';
@@ -151,6 +179,7 @@ function typeWriterHTML(elementId, html, speed = 50) {
                 setTimeout(type, tag ? 0 : speed);
             } else {
                 element.classList.add('typing-done');
+                element.style.minHeight = '';
                 resolve();
             }
         }
@@ -162,7 +191,8 @@ function typeWriterHTML(elementId, html, speed = 50) {
 function scrollToSection(sectionId) {
     const section = document.getElementById(sectionId);
     if (section) {
-        section.scrollIntoView({ behavior: 'smooth' });
+        // a section shorter than the screen lands in the middle of it, the rest at the top
+        section.scrollIntoView({ behavior: 'smooth', block: section.offsetHeight < window.innerHeight ? 'center' : 'start' });
     }
 }
 
