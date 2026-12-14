@@ -1,0 +1,612 @@
+/*
+ * hero3d.js : AMEN LEMIESA // MONOLITH
+ * Interactive 3D hero for the portfolio. Drop-in, no build step.
+ *
+ *   <div id="hero3d" data-hero3d
+ *        data-model="assets/3d/monolith.glb"
+ *        data-model-fallback="assets/3d/monolith-plain.glb"
+ *        data-poster="assets/3d/poster.webp"></div>
+ *   <script type="importmap">{ "imports": {
+ *     "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+ *     "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }</script>
+ *   <script type="module" src="js/hero3d.js"></script>
+ *
+ * Options (data attributes):
+ *   data-mobile="poster" (default) shows the poster on phones, "3d" runs the scene there too
+ *   data-autostart="false" waits for hero.replay() instead of playing the intro on load
+ *
+ * API: window.hero3d.replay(), .toggle(letterName), .ready (Promise)
+ * Fires "hero3d:ready" and "hero3d:fallback" events on the container.
+ */
+
+const CSS = `
+.h3d{position:relative;overflow:hidden;background:#000;isolation:isolate}
+.h3d>canvas,.h3d>.h3d-poster{position:absolute;inset:0;width:100%;height:100%;display:block}
+.h3d>.h3d-poster{object-fit:cover;object-position:50% 55%;transition:opacity .9s ease}
+.h3d>canvas{opacity:0;transition:opacity .9s ease;touch-action:pan-y}
+.h3d.h3d-live>canvas{opacity:1}
+.h3d.h3d-live>.h3d-poster{opacity:0;pointer-events:none}
+.h3d.h3d-hover>canvas{cursor:pointer}
+@media (prefers-reduced-motion:reduce){.h3d>canvas,.h3d>.h3d-poster{transition:none}}
+`;
+
+const ORDER = ["A", "M", "E", "N", "L", "E1", "M1", "I", "E2", "S", "A1"];
+const MAIZE = 0xffcb05;
+
+function injectCSS() {
+  if (document.getElementById("h3d-css")) return;
+  const s = document.createElement("style");
+  s.id = "h3d-css";
+  s.textContent = CSS;
+  document.head.appendChild(s);
+}
+
+function webglOK() {
+  try {
+    const c = document.createElement("canvas");
+    return !!c.getContext("webgl2");
+  } catch (e) {
+    return false;
+  }
+}
+
+// small seeded RNG so every visit explodes the same way
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+}
+
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const easeOutExpo = (t) => (t >= 1 ? 1 : 1 - Math.pow(2, -10 * t));
+const easeInOut = (t) => t * t * (3 - 2 * t);
+const damp = (a, b, k, dt) => a + (b - a) * (1 - Math.exp(-k * dt));
+
+export function mount(el, opts = {}) {
+  injectCSS();
+  el.classList.add("h3d");
+  const o = {
+    model: el.dataset.model || opts.model || "assets/3d/monolith.glb",
+    fallback: el.dataset.modelFallback || opts.fallback || "",
+    poster: el.dataset.poster || opts.poster || "",
+    mobile: el.dataset.mobile || opts.mobile || "poster",
+    autostart: (el.dataset.autostart || "true") !== "false",
+  };
+
+  let poster = el.querySelector(".h3d-poster");
+  if (!poster && o.poster) {
+    poster = document.createElement("img");
+    poster.className = "h3d-poster";
+    poster.alt = "";
+    poster.decoding = "async";
+    poster.src = o.poster;
+    el.appendChild(poster);
+  }
+
+  let resolveReady;
+  const api = { ready: new Promise((r) => (resolveReady = r)), replay() {}, toggle() {} };
+
+  const small = matchMedia("(max-width: 768px), (pointer: coarse)").matches;
+  const saveData = navigator.connection && navigator.connection.saveData;
+  if (!webglOK() || saveData || (small && o.mobile !== "3d")) {
+    el.dispatchEvent(new CustomEvent("hero3d:fallback"));
+    resolveReady(api);
+    return api;
+  }
+
+  // lazy: start only when the hero is near the viewport
+  const io = new IntersectionObserver((entries) => {
+    if (entries.some((e) => e.isIntersecting)) {
+      io.disconnect();
+      start(el, o, api, resolveReady).catch((err) => {
+        console.warn("[hero3d] falling back to poster:", err);
+        el.dispatchEvent(new CustomEvent("hero3d:fallback"));
+        resolveReady(api);
+      });
+    }
+  }, { rootMargin: "200px" });
+  io.observe(el);
+  return api;
+}
+
+async function start(el, o, api, resolveReady) {
+  const [THREE, { GLTFLoader }, { EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass },
+    { RoomEnvironment }, { Reflector }, { MeshSurfaceSampler }] = await Promise.all([
+    import("three"),
+    import("three/addons/loaders/GLTFLoader.js"),
+    import("three/addons/postprocessing/EffectComposer.js"),
+    import("three/addons/postprocessing/RenderPass.js"),
+    import("three/addons/postprocessing/UnrealBloomPass.js"),
+    import("three/addons/postprocessing/OutputPass.js"),
+    import("three/addons/environments/RoomEnvironment.js"),
+    import("three/addons/objects/Reflector.js"),
+    import("three/addons/math/MeshSurfaceSampler.js"),
+  ]);
+
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // ------------------------------------------------------------ renderer
+  const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+  renderer.setClearColor(0x000000, 1);
+  renderer.toneMapping = THREE.AgXToneMapping;
+  renderer.toneMappingExposure = 0.95;
+  const canvas = renderer.domElement;
+  canvas.setAttribute("aria-hidden", "true");
+  el.appendChild(canvas);
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x000000);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.28;
+  const key = new THREE.DirectionalLight(0xffffff, 1.4);
+  key.position.set(-4, 8, 3);
+  scene.add(key);
+
+  const camera = new THREE.PerspectiveCamera(33, 16 / 9, 0.1, 80);
+  const TARGET = new THREE.Vector3(0.1, 0.75, -0.3);
+  const CAM_DIR = new THREE.Vector3(-2.3, 1.85, 10.1).normalize(); // same view as the Blender poster
+  const lookAt = TARGET.clone();
+  let baseDist = 10.4;
+
+  // ------------------------------------------------------------ model
+  const loader = new GLTFLoader();
+  let gltf;
+  try {
+    const { MeshoptDecoder } = await import("three/addons/libs/meshopt_decoder.module.js");
+    await MeshoptDecoder.ready;
+    loader.setMeshoptDecoder(MeshoptDecoder);
+    gltf = await loader.loadAsync(o.model);
+  } catch (err) {
+    if (!o.fallback) throw err;
+    gltf = await new GLTFLoader().loadAsync(o.fallback); // quantized only, no decoder needed
+  }
+  const root = gltf.scene;
+  scene.add(root);
+
+  const byName = (n) => root.getObjectByName(n);
+  const R = rng(1337);
+
+  // ------------------------------------------------------------ letters
+  const letters = [];
+  const pickables = [];
+  for (const name of ORDER) {
+    const g = byName(name);
+    if (!g) continue;
+    const L = {
+      name, g, i: letters.length,
+      rest: g.position.clone(), restQ: g.quaternion.clone(), restS: g.scale.clone(),
+      off: new THREE.Vector3((R() - 0.5) * 5, 1.2 + R() * 3.2, 2.5 + R() * 4.5),
+      spin: new THREE.Quaternion().setFromEuler(new THREE.Euler((R() - 0.5) * 5, (R() - 0.5) * 5, (R() - 0.5) * 4)),
+      drift: new THREE.Vector3((R() - 0.5) * 2.4, 0.4 + R() * 1.4, 1.2 + R() * 2.6),
+      driftQ: new THREE.Quaternion().setFromEuler(new THREE.Euler((R() - 0.5) * 1.2, (R() - 0.5) * 1.6, (R() - 0.5) * 0.8)),
+      hover: 0, active: 0, activeTarget: 0, face: null, edge: null, edgeBase: 7,
+    };
+    g.traverse((m) => {
+      if (!m.isMesh) return;
+      m.material = m.material.clone();
+      if (m.material.name === "EdgeGlow") {
+        L.edge = m.material;
+        L.edgeBase = m.material.emissiveIntensity || 7;
+      } else {
+        L.face = m.material;
+        L.face.emissive = new THREE.Color(0xffffff);
+        L.face.emissiveIntensity = 0;
+        m.userData.letter = L;
+        pickables.push(m);
+      }
+      m.userData.letter = L;
+      if (!pickables.includes(m)) pickables.push(m); // edges are clickable too
+    });
+    letters.push(L);
+  }
+
+  // fixed pieces
+  const strip = byName("MaizeStrip");
+  const ticks = byName("PlinthTicks");
+  const stripMat = strip && strip.material;
+  const stripBase = stripMat ? stripMat.emissiveIntensity : 9;
+  const hudMats = [];
+  [ticks].forEach((r) => r && r.traverse((m) => {
+    if (m.isMesh) {
+      m.material = m.material.clone();
+      m.material.transparent = true;
+      hudMats.push(m.material);
+    }
+  }));
+
+  // ------------------------------------------------------------ CAD backdrop
+  // The model ships the grid as thin strips for the Blender poster. On screen those are
+  // under a pixel wide and shimmer, so the wall draws its own anti-aliased grid instead.
+  ["BG_WallGridMinor", "BG_WallGridMajor", "BG_FloorGrid"].forEach((n) => { const o = byName(n); if (o) o.visible = false; });
+  const WORLD_VS = `varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
+  // The wall: anti-aliased grid, a faint backlight behind the logo, a warm band that rides
+  // along with each lidar scan, and a soft pool of light that follows the cursor.
+  const wallMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uOn: { value: 0 }, uMinor: { value: 0.06 }, uMajor: { value: 0.16 }, uBack: { value: 0.03 },
+      uScan: { value: -50 }, uScanOn: { value: 0 },
+      uPtr: { value: new THREE.Vector2(0, 0.6) }, uPtrOn: { value: 0 },
+    },
+    vertexShader: WORLD_VS,
+    fragmentShader: /* glsl */`
+      uniform float uOn; uniform float uMinor; uniform float uMajor; uniform float uBack;
+      uniform float uScan; uniform float uScanOn; uniform vec2 uPtr; uniform float uPtrOn;
+      varying vec3 vW;
+      float grid(vec2 p, float step, float px, out float density){
+        vec2 g = p / step; vec2 fw = max(fwidth(g), vec2(1e-5));
+        vec2 a = abs(fract(g - 0.5) - 0.5) / fw;
+        density = max(fw.x, fw.y);
+        return 1.0 - clamp(min(a.x, a.y) / px, 0.0, 1.0);
+      }
+      void main(){
+        vec2 p = vW.xy;
+        float d = length(vec2((p.x - 0.8) / 9.0, (p.y - 0.6) / 4.4));
+        float f = 1.0 - smoothstep(0.25, 1.0, d);
+        float dn, dj;
+        float mn = grid(p, 0.25, 0.9, dn) * (1.0 - smoothstep(0.08, 0.2, dn)); // drop the fine grid where it gets too dense
+        float mj = grid(p, 1.0, 1.2, dj);
+        float line = max(mn * uMinor, mj * uMajor);
+        // cursor: lines brighten in a soft pool around where the pointer meets the wall
+        vec2 dp = (p - uPtr) / vec2(1.6, 1.2);
+        float pool = exp(-dot(dp, dp)) * uPtrOn;
+        vec3 col = vec3(line) * f * (1.0 + pool * 2.6);
+        // backlight: a dim glow behind the letters so they read against the wall
+        float bd = length(vec2((p.x - 0.6) / 6.0, (p.y - 0.7) / 2.4));
+        col += vec3(1.0, 0.97, 0.92) * uBack * (1.0 - smoothstep(0.25, 1.0, bd));
+        // scan band: maize light travelling along x with the lidar sweep
+        float bx = (p.x - uScan) * 1.5; float band = exp(-bx * bx) * uScanOn;
+        col += vec3(1.0, 0.6, 0.0) * band * (max(mn, mj) * 0.55 + 0.012) * f;
+        gl_FragColor = vec4(col * uOn, 1.0);
+      }`,
+  });
+  const wall = byName("BG_Wall");
+  wall && wall.traverse((m) => { if (m.isMesh) m.material = wallMat; });
+  const wallBox = new THREE.Box3();
+  if (wall) { wall.updateWorldMatrix(true, false); wallBox.setFromObject(wall); }
+  const wallPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), wallBox.isEmpty() ? 5 : -wallBox.max.z);
+  const ptrHit = new THREE.Vector3(), ptrTarget = new THREE.Vector2(0, 0.6);
+
+  // horizon: a thin line of light where the wall meets the floor, fading toward both ends
+  const horizonMat = new THREE.ShaderMaterial({
+    uniforms: { uOn: { value: 0 }, uK: { value: 0.9 } },
+    vertexShader: WORLD_VS,
+    fragmentShader: `uniform float uOn; uniform float uK; varying vec3 vW;
+      void main(){ float f = 1.0 - smoothstep(0.25, 1.0, abs(vW.x - 0.8) / 8.0); gl_FragColor = vec4(vec3(uK * f * uOn), 1.0); }`,
+  });
+  const horizon = byName("BG_Horizon");
+  horizon && horizon.traverse((m) => { if (m.isMesh) { m.material = horizonMat; m.renderOrder = 1; } });
+
+  // ------------------------------------------------------------ reflective floor (replaces the baked Ground mesh)
+  const groundMesh = byName("Ground");
+  let aoTex = null;
+  groundMesh && groundMesh.traverse((m) => { if (m.isMesh && m.material.aoMap) aoTex = m.material.aoMap; });
+  if (groundMesh) groundMesh.visible = false;
+  if (!aoTex) {
+    aoTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    aoTex.needsUpdate = true;
+  }
+  const FloorShader = {
+    name: "MonolithFloor",
+    uniforms: {
+      color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null },
+      tAO: { value: aoTex }, uScan: { value: -50 }, uOn: { value: 0 },
+    },
+    vertexShader: /* glsl */`
+      uniform mat4 textureMatrix;
+      varying vec4 vUv; varying vec2 vUv2; varying vec3 vWorld;
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      void main(){
+        vUv = textureMatrix * vec4(position, 1.0);
+        vUv2 = uv;
+        vWorld = (modelMatrix * vec4(position, 1.0)).xyz;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        #include <logdepthbuf_vertex>
+      }`,
+    fragmentShader: /* glsl */`
+      uniform sampler2D tDiffuse; uniform sampler2D tAO; uniform float uScan; uniform float uOn;
+      varying vec4 vUv; varying vec2 vUv2; varying vec3 vWorld;
+      #include <logdepthbuf_pars_fragment>
+      void main(){
+        #include <logdepthbuf_fragment>
+        vec2 uvp = vUv.xy / vUv.w;
+        float k = 0.0025;
+        vec3 r = texture2D(tDiffuse, uvp).rgb * 0.28
+               + texture2D(tDiffuse, uvp + vec2( k, 0.0)).rgb * 0.18
+               + texture2D(tDiffuse, uvp + vec2(-k, 0.0)).rgb * 0.18
+               + texture2D(tDiffuse, uvp + vec2(0.0,  2.0*k)).rgb * 0.18
+               + texture2D(tDiffuse, uvp + vec2(0.0, -2.0*k)).rgb * 0.18;
+        vec2 p = vWorld.xz;
+        float d = length((p - vec2(0.0, -0.3)) * vec2(0.62, 1.0));
+        float fade = smoothstep(6.8, 0.8, d);
+        float ao = texture2D(tAO, vec2(vUv2.x, 1.0 - vUv2.y)).r;
+        vec2 gp = p;
+        vec2 gw = fwidth(gp);
+        vec2 gg = abs(fract(gp - 0.5) - 0.5) / max(gw, vec2(1e-4));
+        float line = 1.0 - min(min(gg.x, gg.y), 1.0);
+        float sx0 = (p.x - uScan) * 2.6; float scan = exp(-sx0 * sx0);
+        vec3 col = r * 0.42 * fade;
+        float gd = length(vec2((p.x - 0.8) / 9.0, (-p.y - 5.0) / 6.0)) + 0.12;
+        float behind = smoothstep(-0.9, -1.2, p.y) * step(-5.0, p.y);
+        col += vec3(1.0) * line * 0.16 * (1.0 - smoothstep(0.25, 1.0, gd)) * behind * uOn;
+        col += vec3(1.0, 0.62, 0.0) * scan * (0.08 + line * 0.9) * fade;
+        col *= mix(0.12, 1.0, ao);
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+  };
+  const floorGeo = new THREE.PlaneGeometry(14, 14);
+  const floor = new Reflector(floorGeo, { clipBias: 0.003, textureWidth: 512, textureHeight: 512, shader: FloorShader });
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set(0, -0.131, -0.3);
+  scene.add(floor);
+
+  // ------------------------------------------------------------ lidar point cloud on every letter
+  const pointMat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uScan: { value: -50 }, uSize: { value: 18 }, uPixel: { value: 1 } },
+    vertexShader: /* glsl */`
+      uniform float uScan; uniform float uSize; uniform float uPixel;
+      attribute float aRand; varying float vI; varying float vHead;
+      void main(){
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        float d = uScan - wp.x;
+        float head = exp(-d * d * 28.0);
+        float trail = d > 0.0 ? exp(-d * 1.7) : 0.0;
+        vI = head * 1.0 + trail * 0.3 * (0.4 + aRand);
+        vHead = head;
+        vec4 mv = viewMatrix * wp;
+        gl_PointSize = uSize * uPixel * (0.5 + aRand * 0.8) * (1.0 + head * 1.4) / -mv.z;
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */`
+      varying float vI; varying float vHead;
+      void main(){
+        float a = smoothstep(0.5, 0.05, length(gl_PointCoord - 0.5));
+        vec3 col = mix(vec3(1.0), vec3(1.0, 0.72, 0.02), clamp(vHead, 0.0, 1.0));
+        gl_FragColor = vec4(col * vI * a, 1.0);
+      }`,
+  });
+
+  const ptsPer = matchMedia("(pointer: coarse)").matches ? 900 : 2400;
+  const pos = new THREE.Vector3(), nrm = new THREE.Vector3();
+  for (const L of letters) {
+    const faceMesh = pickables.find((m) => m.userData.letter === L && m.material === L.face);
+    if (!faceMesh) continue;
+    const sampler = new MeshSurfaceSampler(faceMesh).build();
+    const arr = new Float32Array(ptsPer * 3), rnd = new Float32Array(ptsPer);
+    for (let k = 0; k < ptsPer; k++) {
+      sampler.sample(pos, nrm);
+      pos.addScaledVector(nrm, 0.006);
+      arr.set([pos.x, pos.y, pos.z], k * 3);
+      rnd[k] = Math.random();
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(arr, 3));
+    geo.setAttribute("aRand", new THREE.BufferAttribute(rnd, 1));
+    const pts = new THREE.Points(geo, pointMat);
+    pts.frustumCulled = false;
+    pts.renderOrder = 5;
+    faceMesh.parent.add(pts);
+  }
+
+  // scanning light sheet
+  const sheetMat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    uniforms: { uAlpha: { value: 0 } },
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+    fragmentShader: `uniform float uAlpha; varying vec2 vUv;
+      void main(){ float v = smoothstep(0.0,0.25,vUv.y) * smoothstep(1.0,0.55,vUv.y) * smoothstep(0.0,0.3,vUv.x) * smoothstep(1.0,0.7,vUv.x);
+      gl_FragColor = vec4(vec3(1.0,0.66,0.02) * v * uAlpha * 1.6, 1.0); }`,
+  });
+  const sheet = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.4), sheetMat);
+  sheet.rotation.y = Math.PI / 2;
+  sheet.position.set(-50, 1.0, -0.1);
+  sheet.scale.set(1, 1, 1);
+  scene.add(sheet);
+  const sheetLine = new THREE.Mesh(new THREE.PlaneGeometry(0.012, 2.4),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(MAIZE).multiplyScalar(6), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+  sheetLine.position.copy(sheet.position);
+  scene.add(sheetLine);
+
+  // ------------------------------------------------------------ post
+  const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+  const composer = new EffectComposer(renderer, rt);
+  composer.addPass(new RenderPass(scene, camera));
+  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.32, 0.18, 1.0);
+  composer.addPass(bloom);
+  composer.addPass(new OutputPass());
+
+  // ------------------------------------------------------------ sizing + quality
+  const QUALITY = [2, 1.75, 1.5, 1.25, 1];
+  // phones start a notch lower and step down further if they still struggle
+  let q = matchMedia("(pointer: coarse)").matches ? 2 : 0, slowFrames = 0; // phones start at 1.5x
+  function resize() {
+    const w = Math.max(1, el.clientWidth), h = Math.max(1, el.clientHeight);
+    const dpr = Math.min(window.devicePixelRatio || 1, QUALITY[q]);
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(w, h, false);
+    composer.setPixelRatio(dpr);
+    composer.setSize(w, h);
+    const aspect = w / h;
+    camera.aspect = aspect;
+    // keep at least ~50 degrees across so the whole name fits on tall screens
+    const minH = THREE.MathUtils.degToRad(52);
+    const vFromH = 2 * Math.atan(Math.tan(minH / 2) / aspect);
+    camera.fov = THREE.MathUtils.radToDeg(Math.min(THREE.MathUtils.degToRad(72), Math.max(THREE.MathUtils.degToRad(33), vFromH)));
+    const hfov = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) * aspect);
+    baseDist = Math.max(10.4, 5.6 / Math.tan(hfov / 2));
+    camera.updateProjectionMatrix();
+    pointMat.uniforms.uPixel.value = h * dpr / 900;
+    floor.getRenderTarget().setSize(Math.round(w * dpr * 0.6), Math.round(h * dpr * 0.6));
+    if (!running) renderOnce();
+  }
+  new ResizeObserver(resize).observe(el);
+
+  // ------------------------------------------------------------ input
+  const pointer = new THREE.Vector2(0, 0), pSmooth = new THREE.Vector2(0, 0);
+  const ray = new THREE.Raycaster();
+  let hovered = null, pointerIn = false;
+  el.addEventListener("pointermove", (e) => {
+    const r = el.getBoundingClientRect();
+    pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    pointerIn = true;
+    if (!running) renderOnce();
+  });
+  el.addEventListener("pointerleave", () => { pointerIn = false; pointer.set(0, 0); });
+  el.addEventListener("click", () => {
+    if (!hovered) return;
+    hovered.activeTarget = hovered.activeTarget ? 0 : 1;
+    if (!running) renderOnce();
+  });
+
+  let scrollP = 0;
+  const readScroll = () => {
+    const r = el.getBoundingClientRect();
+    scrollP = clamp(-r.top / Math.max(1, r.height));
+  };
+  addEventListener("scroll", readScroll, { passive: true });
+  readScroll();
+
+  // ------------------------------------------------------------ timeline
+  let T = o.autostart ? 0 : -1e9;      // intro clock (s)
+  let scanT = -10;                     // scan clock (s)
+  const INTRO_END = 0.25 + (letters.length - 1) * 0.14 + 1.25;
+  let nextScan = INTRO_END + 0.35;
+  if (reduced) T = 999;
+
+  api.replay = () => { T = 0; nextScan = INTRO_END + 0.35; letters.forEach((L) => (L.activeTarget = 0)); wake(); };
+  api.toggle = (n) => { const L = letters.find((x) => x.name === n); if (L) { L.activeTarget = L.activeTarget ? 0 : 1; wake(); } };
+
+  const UP = new THREE.Vector3(0, 1, 0);
+  const tmpV = new THREE.Vector3(), tmpQ = new THREE.Quaternion(), idQ = new THREE.Quaternion();
+  let time = 0;
+
+  function update(dt) {
+    time += dt;
+    T += dt;
+    pSmooth.x = damp(pSmooth.x, pointer.x, 3.5, dt);
+    pSmooth.y = damp(pSmooth.y, pointer.y, 3.5, dt);
+    const ex = easeInOut(scrollP);
+
+    // camera: orbit a little with the pointer, rise and pull back with scroll
+    const yaw = pSmooth.x * 0.22 + ex * 0.25, pitch = pSmooth.y * -0.08 + ex * 0.22;
+    tmpV.copy(CAM_DIR).applyAxisAngle(UP, yaw);
+    tmpV.y += pitch;
+    tmpV.normalize().multiplyScalar(baseDist * (1 + ex * 0.35));
+    camera.position.copy(TARGET).add(tmpV);
+    lookAt.set(TARGET.x + pSmooth.x * 0.25, TARGET.y + ex * 0.6, TARGET.z);
+    camera.lookAt(lookAt);
+
+    // hover pick
+    hovered = null;
+    if (pointerIn && T > INTRO_END * 0.7) {
+      ray.setFromCamera(pointer, camera);
+      const hit = ray.intersectObjects(pickables, false)[0];
+      if (hit) hovered = hit.object.userData.letter;
+    }
+    el.classList.toggle("h3d-hover", !!hovered);
+
+    // letters
+    for (const L of letters) {
+      const st = 0.25 + L.i * 0.14;
+      const k = easeOutExpo(clamp((T - st) / 1.25));
+      const land = st + 1.25 * 0.55;
+      L.hover = damp(L.hover, hovered === L ? 1 : 0, 10, dt);
+      L.active = damp(L.active, L.activeTarget, 8, dt);
+      const bob = reduced ? 0 : Math.sin(time * 1.1 + L.i * 0.7) * 0.012;
+      L.g.position.copy(L.rest).addScaledVector(L.off, 1 - k).addScaledVector(L.drift, ex * 1.4);
+      L.g.position.y += L.hover * 0.12 + bob;
+      L.g.position.z += L.hover * 0.18;
+      tmpQ.copy(L.spin).slerp(idQ, k);
+      L.g.quaternion.copy(L.restQ).premultiply(tmpQ);
+      tmpQ.copy(idQ).slerp(L.driftQ, ex);
+      L.g.quaternion.premultiply(tmpQ);
+      const s = 0.35 + 0.65 * k;
+      L.g.scale.copy(L.restS).multiplyScalar(s);
+      const flash = T > land ? Math.exp(-(T - land) * 3.5) : 0;
+      if (L.edge) L.edge.emissiveIntensity = (k < 0.4 ? 0 : L.edgeBase * (0.35 + 0.65 * k)) * (1 + flash * 1.2 + L.hover * 0.5);
+      if (L.face) {
+        L.face.emissiveIntensity = flash * 0.25 + L.active * 1.4 + L.hover * 0.05;
+      }
+    }
+
+    // plinth light + HUD
+    const on = clamp(T / 1.4);
+    if (stripMat) stripMat.emissiveIntensity = stripBase * easeInOut(on) * (0.92 + 0.08 * Math.sin(time * 2.2));
+    const hudOn = easeInOut(clamp((T - 0.5) / 1.6));
+    hudMats.forEach((m) => (m.opacity = hudOn));
+    // drawing grid comes up with the plinth and fades as you scroll away
+    wallMat.uniforms.uOn.value = hudOn * (1 - clamp(ex * 1.6));
+    horizonMat.uniforms.uOn.value = easeInOut(clamp((T - 0.9) / 1.2)) * (1 - clamp(ex * 1.6));
+    floor.material.uniforms.uOn.value = hudOn;
+
+    // lidar scan sweep every ~7 s
+    if (!reduced && T > nextScan) { scanT = 0; nextScan = T + 7.5; }
+    scanT += dt;
+    const sx = scanT < 2.6 ? -6.2 + (scanT / 2.6) * 12.4 : 50;
+    const sOn = scanT < 2.6 ? Math.sin(Math.PI * scanT / 2.6) : 0;
+    pointMat.uniforms.uScan.value = scanT < 6 ? -6.2 + (scanT / 2.6) * 12.4 : -50;
+    floor.material.uniforms.uScan.value = sx;
+    wallMat.uniforms.uScan.value = sx;
+    wallMat.uniforms.uScanOn.value = sOn;
+    // cursor pool on the wall
+    if (pointerIn) {
+      ray.setFromCamera(pointer, camera);
+      if (ray.ray.intersectPlane(wallPlane, ptrHit)) ptrTarget.set(ptrHit.x, ptrHit.y);
+    }
+    const pu = wallMat.uniforms.uPtr.value;
+    pu.x = damp(pu.x, ptrTarget.x, 6, dt);
+    pu.y = damp(pu.y, ptrTarget.y, 6, dt);
+    wallMat.uniforms.uPtrOn.value = damp(wallMat.uniforms.uPtrOn.value, pointerIn && !reduced ? 1 : 0, 3, dt);
+    sheet.position.x = sheetLine.position.x = sx;
+    sheetMat.uniforms.uAlpha.value = sOn * 0.5;
+    sheetLine.material.opacity = sOn;
+  }
+
+  function renderOnce() {
+    update(reduced ? 1 : 0); // reduced motion: jump straight to each state
+    composer.render();
+  }
+
+  // ------------------------------------------------------------ loop (paused off-screen and in background tabs)
+  let running = false, visible = true, last = 0, raf = 0, ema = 1 / 60;
+  function frame(now) {
+    raf = 0;
+    if (!running) return;
+    const dt = Math.min(0.05, (now - last) / 1000 || 0.016);
+    last = now;
+    update(dt);
+    composer.render();
+    // adaptive quality: step down if we keep missing ~40 fps
+    ema = ema * 0.95 + dt * 0.05;
+    if (ema > 1 / 40 && q < QUALITY.length - 1) {
+      if (++slowFrames > 90) { q++; slowFrames = 0; ema = 1 / 60; resize(); }
+    } else slowFrames = 0;
+    raf = requestAnimationFrame(frame);
+  }
+  function wake() {
+    if (reduced) { renderOnce(); return; }
+    if (running || !visible || document.hidden) return;
+    running = true;
+    last = performance.now();
+    raf = requestAnimationFrame(frame);
+  }
+  function sleep() { running = false; if (raf) cancelAnimationFrame(raf); raf = 0; }
+  new IntersectionObserver((es) => { visible = es[0].isIntersecting; visible ? wake() : sleep(); }).observe(el);
+  document.addEventListener("visibilitychange", () => (document.hidden ? sleep() : wake()));
+
+  // warm up shaders before showing the canvas so the fade-in does not stutter
+  resize();
+  renderer.compile(scene, camera);
+  renderOnce();
+  requestAnimationFrame(() => {
+    el.classList.add("h3d-live");
+    el.dispatchEvent(new CustomEvent("hero3d:ready"));
+    resolveReady(api);
+    wake();
+  });
+}
+
+// auto-mount
+const auto = document.querySelector("[data-hero3d]");
+if (auto) window.hero3d = mount(auto);

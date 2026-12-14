@@ -53,9 +53,22 @@ function runAnimation() {
     }
 }
 
+// 3D hero: fall back to the SVG logo if the 3D scene can't run
+const hero = document.getElementById('hero');
+const hero3dEl = document.getElementById('hero3d');
+if (hero3dEl) {
+    hero3dEl.addEventListener('hero3d:fallback', () => hero.classList.remove('has-3d'));
+    hero3dEl.addEventListener('hero3d:ready', () => hero.classList.add('has-3d'));
+    // if the 3D files never load (offline, blocked CDN), show the SVG logo
+    setTimeout(() => {
+        if (!hero3dEl.classList.contains('h3d-live')) hero.classList.remove('has-3d');
+    }, 8000);
+}
+
 // Animation button click handler
 animationBtn.addEventListener('click', () => {
     runAnimation();
+    if (window.hero3d) window.hero3d.replay();
     
     // Temporarily disable button during animation
     animationBtn.style.opacity = '0.5';

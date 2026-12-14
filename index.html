@@ -32,7 +32,11 @@
     </div>
 </div>
 <body>
-    <section class="hero-section" id = "hero">
+    <section class="hero-section has-3d" id = "hero">
+        <!-- 3D logo (js/hero3d.js). If WebGL is missing the SVG logo below shows instead. -->
+        <div id="hero3d" data-hero3d data-mobile="3d"
+             data-model="assets/3d/monolith.glb"
+             data-model-fallback="assets/3d/monolith-plain.glb"></div>
         <div class="logo-container">
             <svg class="logo-svg" viewBox="0 0 860 300" xmlns="http://www.w3.org/2000/svg">
                 <!-- Letter A (first letter) -->
@@ -229,5 +233,12 @@
         </div>
     </section>
     <script src="js/main.js" defer></script>
+    <script type="importmap">
+    { "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    } }
+    </script>
+    <script type="module" src="js/hero3d.js"></script>
 </body>
 </html> 
