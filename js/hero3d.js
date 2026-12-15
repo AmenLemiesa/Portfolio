@@ -520,12 +520,27 @@ async function start(el, o, api, resolveReady) {
   composer.addPass(new OutputPass());
 
   // ------------------------------------------------------------ sizing + quality
+  // Pixel density for the whole post-processing chain. Before the scene is shown, a short unseen
+  // warm-up steps down this ladder until frames keep up; after the intro it can step down again.
   const QUALITY = [2, 1.75, 1.5, 1.25, 1];
   // phones start a notch lower and step down further if they still struggle
   let q = matchMedia("(pointer: coarse)").matches ? 2 : 0, slowFrames = 0; // phones start at 1.5x
-  function resize() {
+  let sizeKey = "", heldResize = false;
+  function resize(force) {
     const w = Math.max(1, el.clientWidth), h = Math.max(1, el.clientHeight);
     const dpr = Math.min(window.devicePixelRatio || 1, QUALITY[q]);
+    // Layout observers fire for many reasons (fonts arriving, the button settling). Skip the work
+    // when nothing that matters changed, and while the letters are flying in, hold a change that
+    // only moves the buttons until they land, so the picture never jumps mid-flight.
+    const key = w + "x" + h + "@" + dpr;
+    const room = Math.round(roomAbove(h));
+    if (!force && key + "|" + room === sizeKey) return;
+    const roomOnly = !force && sizeKey.startsWith(key + "|");
+    if (roomOnly && introPlaying()) { heldResize = true; return; }
+    sizeKey = key + "|" + room;
+    heldResize = false;
+    if (roomOnly) { frame(w, h, true); if (!running) renderOnce(); return; } // only the buttons moved
+
     renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
     composer.setPixelRatio(dpr);
@@ -544,7 +559,13 @@ async function start(el, o, api, resolveReady) {
     if (!running) renderOnce();
   }
   const avoidEls = o.avoid ? [...document.querySelectorAll(o.avoid)] : [];
-  const ro = new ResizeObserver(() => resize());
+  // space from the top of the scene to the first element it must stay above
+  function roomAbove(h) {
+    if (!avoidEls.length) return h;
+    const top0 = el.getBoundingClientRect().top;
+    return Math.min(...avoidEls.map((a) => a.getBoundingClientRect().top - top0));
+  }
+  const ro = new ResizeObserver(() => { if (live) resize(); });
   ro.observe(el);
   avoidEls.forEach((a) => ro.observe(a));
 
@@ -552,16 +573,22 @@ async function start(el, o, api, resolveReady) {
   // The check covers the camera's whole pointer range, so moving the mouse never reveals a letter
   // that is waiting to come in.
   const POSES = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
-  const NAME_Y = 0.42; // middle of the name and plinth, as a share of the room above the buttons
-  function frame(w, h) {
+  const NAME_Y = 0.40; // middle of the name and plinth, as a share of the room above the buttons
+  // glide: when only the buttons moved, ease the picture to its new height instead of jumping
+  let liftNow = 0, liftGoal = 0, viewW = 1, viewH = 1;
+  function setLift(v) {
+    liftNow = v;
+    if (Math.abs(v) > 0.5) camera.setViewOffset(viewW, viewH, 0, v, viewW, viewH);
+    else camera.clearViewOffset();
+  }
+  function frame(w, h, glide) {
     aimCamera(camera, TARGET, CAM_DIR, UP, baseDist, 0, 0, 0, 0, tmpV);
     camera.view = null;
     centerName(camera, namePts, tmpV);
     // Place the name and its plinth in the upper part of the space above the page's own buttons
     // (or of the whole hero when there are none): this slides the picture up or down without
     // changing the view, so the name stays centered left to right.
-    const top0 = el.getBoundingClientRect().top;
-    const room = avoidEls.length ? Math.min(...avoidEls.map((a) => a.getBoundingClientRect().top - top0)) : h;
+    const room = roomAbove(h);
     const limit = room - Math.max(20, h * 0.04); // the plinth stays this far above the buttons
     let low = -Infinity, high = Infinity;
     for (const p of basePts) { tmpV.copy(p).project(camera); low = Math.max(low, ((1 - tmpV.y) / 2) * h); }
@@ -569,9 +596,12 @@ async function start(el, o, api, resolveReady) {
     let lift = (high + low) / 2 - room * NAME_Y;
     lift = Math.max(lift, low - limit);           // keep clear of the buttons
     lift = Math.min(lift, high - h * 0.1);        // never closer than 10% to the top
-    if (Math.abs(lift) > 0.5) camera.setViewOffset(w, h, 0, lift, w, h);
+    viewW = w; viewH = h; liftGoal = lift;
+    const from = liftNow;
+    setLift(lift);
     lettersPlaced = false;
     if (T < INTRO_END) placeLetters(); // only needed while the intro plays; replay() redoes it
+    if (glide) setLift(from);
     aimCamera(camera, TARGET, CAM_DIR, UP, baseDist, 0, 0, 0, 0, tmpV);
   }
   let lettersPlaced = false;
@@ -712,36 +742,74 @@ async function start(el, o, api, resolveReady) {
   }
 
   // ------------------------------------------------------------ loop (paused off-screen and in background tabs)
-  let running = false, visible = true, last = 0, raf = 0, ema = 1 / 60;
-  function frame(now) {
+  let running = false, visible = true, live = false, last = 0, raf = 0, ema = 1 / 60;
+  const introPlaying = () => T > -1 && T < INTRO_END + 0.3;
+  // (named tick, not frame: a second function called frame here replaced the framing function
+  // above, so the name was never centered or lifted and every resize started an extra loop)
+  function tick(now) {
     raf = 0;
     if (!running) return;
-    const dt = Math.min(0.05, (now - last) / 1000 || 0.016);
+    // Follow the real clock (a late frame catches up instead of freezing the motion); only a long
+    // stall, such as a tab coming back, is cut short.
+    const dt = Math.min(1 / 15, (now - last) / 1000 || 0.016);
     last = now;
+    if (Math.abs(liftGoal - liftNow) > 0.05) setLift(damp(liftNow, liftGoal, 5, dt));
     update(dt);
     composer.render();
-    // adaptive quality: step down if we keep missing ~40 fps
+    if (heldResize && !introPlaying()) resize();
+    // adaptive quality: step down if we keep missing ~40 fps, but never while the letters fly in,
+    // since rebuilding the buffers costs a frame or two
     ema = ema * 0.95 + dt * 0.05;
-    if (ema > 1 / 40 && q < QUALITY.length - 1) {
+    if (introPlaying()) slowFrames = 0;
+    else if (ema > 1 / 40 && q < QUALITY.length - 1) {
       if (++slowFrames > 90) { q++; slowFrames = 0; ema = 1 / 60; resize(); }
     } else slowFrames = 0;
-    raf = requestAnimationFrame(frame);
+    raf = requestAnimationFrame(tick);
   }
   function wake() {
+    if (!live) return;
     if (reduced) { renderOnce(); return; }
     if (running || !visible || document.hidden) return;
     running = true;
     last = performance.now();
-    raf = requestAnimationFrame(frame);
+    raf = requestAnimationFrame(tick);
   }
   function sleep() { running = false; if (raf) cancelAnimationFrame(raf); raf = 0; }
   new IntersectionObserver((es) => { visible = es[0].isIntersecting; visible ? wake() : sleep(); }).observe(el);
   document.addEventListener("visibilitychange", () => (document.hidden ? sleep() : wake()));
 
-  // warm up shaders before showing the canvas so the fade-in does not stutter
-  resize();
-  renderer.compile(scene, camera);
+  // Warm up before anything is shown, so the first second on screen is as smooth as the rest:
+  // 1. wait (briefly) for the page's web fonts, so the buttons are their final size and the
+  //    framing is worked out once;
+  // 2. compile every shader, in the background where the browser supports it;
+  // 3. draw a few frames unseen (this also builds the mirror and glow passes and uploads every
+  //    texture) and step the quality down until frames keep up.
+  // The intro clock only starts once the scene is on screen.
+  const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
+  if (document.fonts && document.fonts.ready) {
+    await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 1200))]);
+  }
+  resize(true);
+  if (renderer.compileAsync) await renderer.compileAsync(scene, camera);
+  else renderer.compile(scene, camera);
   renderOnce();
+  for (let round = 0; round < QUALITY.length; round++) {
+    const times = [];
+    let prev = await nextFrame();
+    for (let i = 0; i < 6; i++) {
+      composer.render();
+      const now = await nextFrame();
+      times.push(now - prev);
+      prev = now;
+    }
+    times.sort((a, b) => a - b);
+    api.warmup = { quality: QUALITY[q], medianMs: Math.round(times[3] * 10) / 10 };
+    if (times[3] < 25 || q >= QUALITY.length - 1) break;
+    q++;
+    resize(true);
+    composer.render();
+  }
+  live = true;
   requestAnimationFrame(() => {
     el.classList.add("h3d-live");
     el.dispatchEvent(new CustomEvent("hero3d:ready"));
