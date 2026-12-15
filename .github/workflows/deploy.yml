@@ -4,14 +4,22 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
   pages: write
   id-token: write
 
+# Let a newer push replace a deploy that hasn't started, but never cancel one mid-way.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
 jobs:
-  deploy:
+  # Packaging and deploying run as two jobs, as in GitHub's own Pages workflow. The upload
+  # is only final once its job ends, so a deploy in the same job could miss it.
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -25,6 +33,13 @@ jobs:
         with:
           path: .
 
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4 
+        uses: actions/deploy-pages@v4
