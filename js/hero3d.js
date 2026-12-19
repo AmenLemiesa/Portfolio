@@ -139,7 +139,8 @@ export function offscreenDistance(camera, center, r, dir, floorY, tmp) {
 // only then squeezes it to what a screen can show, so a pixel barely touched by a line still comes
 // out white and the edges turn into stairs. So everything is drawn already squeezed into 0..1
 // (SQUEEZE), smoothed there, and opened up again at the very end (UNSQUEEZE).
-const SQUEEZE = `vec3 squeeze(vec3 c){ return c / (1.0 + max(c.r, max(c.g, c.b))); }\n`;
+// uRaw = 1 leaves the light as it is, for the small picture that the glow is made from.
+const SQUEEZE = `uniform float uRaw; vec3 squeeze(vec3 c){ return c / (1.0 + max(c.r, max(c.g, c.b)) * (1.0 - uRaw)); }\n`;
 const UNSQUEEZE = `vec3 unsqueeze(vec3 c){ return c / max(1.0 - max(c.r, max(c.g, c.b)), 0.08); }\n`;
 
 // The model holds each line as a thin strip of triangles. Read the strips back as plain segments
@@ -222,10 +223,10 @@ export function readLines(geometry, boxes = false) {
   // the very tip instead, as the strips do.
   const corners = new Map(), joints = [];
   for (const l of out) (l.rim || []).forEach((i, e) => { const k = name(i); corners.set(k, [...(corners.get(k) || []), { l, end: e ? "b" : "a", rim: P(i) }]); });
-  for (const pair of corners.values()) {
-    if (pair.length !== 2) continue;
-    const [m, n] = pair, d = sub(n.l[n.end], m.l[m.end]), c = dot(m.l.axis, n.l.axis), det = 1 - c * c;
-    if (det < 1e-4) continue;
+  const join = (m, n) => {
+    const pair = [m, n], d = sub(n.l[n.end], m.l[m.end]), c = dot(m.l.axis, n.l.axis), det = 1 - c * c;
+    if (det < 1e-4) return;
+    m.done = n.done = true;
     const dm = dot(d, m.l.axis), dn = dot(d, n.l.axis), tm = (dm - c * dn) / det, tn = (c * dm - dn) / det;
     let joint = m.l.a.map((_, k) => (m.l[m.end][k] + m.l.axis[k] * tm + n.l[n.end][k] + n.l.axis[k] * tn) / 2);
     const out1 = m.end === "b" ? m.l.axis : m.l.axis.map((x) => -x), out2 = n.end === "b" ? n.l.axis : n.l.axis.map((x) => -x);
@@ -237,6 +238,14 @@ export function readLines(geometry, boxes = false) {
     // the two walls that meet here, and whether the corner points outward
     const wall = (l) => { const w = [l.normal[0], l.normal[1], 0], k = Math.hypot(...w) || 1; return w.map((x) => x / k); };
     joints.push({ at: joint, walls: [wall(m.l), wall(n.l)], outward: dot(wall(n.l), out1) > 0, sharp: dot(out1, out2) > 0.8 });
+  };
+  for (const pair of corners.values()) if (pair.length === 2) join(...pair);
+  // where the model has a sliver between two lines they share no corner: join ends that nearly touch
+  const sizes = out.map((l) => l.width).sort((x, y) => x - y), width = sizes[out.length >> 1];
+  const loose = [...corners.values()].flat().filter((c) => !c.done);
+  for (const m of loose) for (const n of loose) {
+    if (m.done || n.done || m.l === n.l) continue;
+    if (Math.hypot(...sub(m.l[m.end], n.l[n.end])) < width * 4) join(m, n);
   }
   // The short lines from front to back follow the edge between two walls. They are drawn while
   // that edge faces the camera; in an inner corner, only while both walls do.
@@ -249,7 +258,7 @@ export function readLines(geometry, boxes = false) {
     if (j.sharp && j.outward) { l.b = near("b").at; l.a = j.at; }
   }
   // one even width: around sharp corners the model's strips get wider or pinch to nothing
-  if (!boxes) { const w = out.map((l) => l.width).sort((x, y) => x - y)[out.length >> 1]; out.forEach((l) => (l.width = w)); }
+  if (!boxes) out.forEach((l) => (l.width = width));
   return out;
 }
 
@@ -283,7 +292,13 @@ const LINE_VS = /* glsl */`
     vec2 p = (second ? pb + d * pad : pa - d * pad) + vec2(-d.y, d.x) * position.y * pad;
     vP = p; vA = pa; vB = pb; vR = radius;
     vX = (modelMatrix * vec4(second ? aB : aA, 1.0)).x;
-    gl_Position = vec4(p / uRes * 2.0 - 1.0, clamp(second ? nb.z : na.z, -1.0, 1.0), 1.0);
+    // depth of this very corner, not of the line's end: the mirror's slanted near plane makes depth
+    // change across the width of a line, and half of it would sink into the letter
+    vec2 ndc = p / uRes * 2.0 - 1.0;
+    float w = second ? cb.w : ca.w;
+    vec3 v = vec3((ndc.x + projectionMatrix[2][0]) * w / projectionMatrix[0][0], (ndc.y + projectionMatrix[2][1]) * w / projectionMatrix[1][1], -w);
+    float z = projectionMatrix[0][2] * v.x + projectionMatrix[1][2] * v.y + projectionMatrix[2][2] * v.z + projectionMatrix[3][2];
+    gl_Position = vec4(ndc, clamp(z / w, -1.0, 1.0), 1.0);
   }`;
 const LINE_FS = /* glsl */`
   uniform vec3 uColor; uniform float uI; uniform float uAlpha; uniform float uFade;
@@ -294,7 +309,10 @@ const LINE_FS = /* glsl */`
     float t = clamp(dot(ap, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
     float r = mix(vR.x, vR.y, t);
     float rr = max(r, 0.5); // never thinner than a pixel: thinner lines get fainter instead of breaking up
-    float cover = (1.0 - smoothstep(rr - 0.7, rr + 0.7, length(ap - ab * t))) * min(1.0, r / rr);
+    float off = length(ap - ab * t);
+    // for the glow the edge is a plain ramp, which passes on the same light wherever the line falls
+    // between pixels; a smoother edge looks better but would make the glow pulse along the line
+    float cover = mix(1.0 - smoothstep(rr - 0.7, rr + 0.7, off), clamp(rr + 0.5 - off, 0.0, 1.0), uRaw) * min(1.0, r / rr);
     float i = uI * mix(1.0, 1.0 - smoothstep(0.25, 1.0, abs(vX - 0.8) / 8.0), uFade);
     gl_FragColor = vec4(squeeze(uColor * i), cover * vFace * uAlpha * min(1.0, i * 2.0));
   }`;
@@ -400,8 +418,10 @@ async function start(el, o, api, resolveReady) {
   const byName = (n) => root.getObjectByName(n);
 
   // every surface writes squeezed light (see SQUEEZE)
+  const raw = { value: 0 };
   const squeezed = (m) => {
     m.onBeforeCompile = (sh) => {
+      sh.uniforms.uRaw = raw;
       sh.fragmentShader = sh.fragmentShader
         .replace("void main() {", SQUEEZE + "void main() {")
         .replace("#include <tonemapping_fragment>", "gl_FragColor.rgb = squeeze(gl_FragColor.rgb);");
@@ -426,7 +446,7 @@ async function start(el, o, api, resolveReady) {
       transparent: true, depthWrite: false, side: THREE.DoubleSide, vertexShader: LINE_VS, fragmentShader: LINE_FS,
       uniforms: {
         uRes: { value: new THREE.Vector2(1, 1) }, uScale: { value: 1 }, uColor: { value: new THREE.Color(color) },
-        uI: { value: intensity }, uAlpha: { value: 1 }, uFade: { value: fade },
+        uI: { value: intensity }, uAlpha: { value: 1 }, uFade: { value: fade }, uRaw: raw,
       },
     });
     const mesh = new THREE.Mesh(g, mat);
@@ -476,7 +496,9 @@ async function start(el, o, api, resolveReady) {
       if (!pickables.includes(m)) pickables.push(m); // edges are clickable too
     });
     if (L.edgeMesh) {
-      const lines = makeLines(readLines(L.edgeMesh.geometry), 0xffffff, L.edgeBase);
+      // every letter gets the same line width, whatever the size of its own coordinates
+      const own = L.edgeMesh.getWorldScale(new THREE.Vector3()).x;
+      const lines = makeLines(readLines(L.edgeMesh.geometry).map((l) => ({ ...l, width: 0.0163 / own })), 0xffffff, L.edgeBase);
       L.edge = lines.material;
       L.edgeMesh.add(lines);
       if (L.face) L.edgeMesh.material = L.face; // what is left of the strip closes the letter's bevel
@@ -551,7 +573,7 @@ async function start(el, o, api, resolveReady) {
     uniforms: {
       uOn: { value: 0 }, uMinor: { value: 0.06 }, uMajor: { value: 0.16 }, uBack: { value: 0.03 },
       uScan: { value: -50 }, uScanOn: { value: 0 },
-      uPtr: { value: new THREE.Vector2(0, 0.6) }, uPtrOn: { value: 0 },
+      uPtr: { value: new THREE.Vector2(0, 0.6) }, uPtrOn: { value: 0 }, uRaw: raw,
     },
     vertexShader: WORLD_VS,
     fragmentShader: /* glsl */`
@@ -614,7 +636,7 @@ async function start(el, o, api, resolveReady) {
     name: "MonolithFloor",
     uniforms: {
       color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null },
-      tAO: { value: aoTex }, uScan: { value: -50 }, uOn: { value: 0 },
+      tAO: { value: aoTex }, uScan: { value: -50 }, uOn: { value: 0 }, uRaw: { value: 0 },
     },
     vertexShader: /* glsl */`
       uniform mat4 textureMatrix;
@@ -661,6 +683,7 @@ async function start(el, o, api, resolveReady) {
   const floor = new Reflector(floorGeo, { clipBias: 0.003, textureWidth: 512, textureHeight: 512, shader: FloorShader });
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(0, -0.131, -0.3);
+  floor.getRenderTarget().resolveDepthBuffer = false;
   scene.add(floor);
   // The mirror draws the scene flipped left to right, so the sideways lens shift from centerName()
   // has to flip too. Otherwise the mirror picture stops short of one side of the screen and its
@@ -676,7 +699,7 @@ async function start(el, o, api, resolveReady) {
   // ------------------------------------------------------------ lidar point cloud on every letter
   const pointMat = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    uniforms: { uScan: { value: -50 }, uSize: { value: 18 }, uPixel: { value: 1 } },
+    uniforms: { uScan: { value: -50 }, uSize: { value: 18 }, uPixel: { value: 1 }, uRaw: raw },
     vertexShader: /* glsl */`
       uniform float uScan; uniform float uSize; uniform float uPixel;
       attribute float aRand; varying float vI; varying float vHead;
@@ -731,7 +754,7 @@ async function start(el, o, api, resolveReady) {
   // scanning light sheet
   const sheetMat = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-    uniforms: { uAlpha: { value: 0 } },
+    uniforms: { uAlpha: { value: 0 }, uRaw: { value: 0 } }, // always squeezed: the sheet itself does not glow
     vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
     fragmentShader: `uniform float uAlpha; varying vec2 vUv; ${SQUEEZE}
       void main(){ float v = smoothstep(0.0,0.25,vUv.y) * smoothstep(1.0,0.55,vUv.y) * smoothstep(0.0,0.3,vUv.x) * smoothstep(1.0,0.7,vUv.x);
@@ -753,7 +776,7 @@ async function start(el, o, api, resolveReady) {
   //          It is always made from the whole view at one size, so it looks the same on every
   //          screen and at every zoom.
   const HALF = { type: THREE.HalfFloatType, depthBuffer: false };
-  const picture = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+  const picture = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4, resolveDepthBuffer: false });
   const small = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
   const GLOW = [0.5, 0.62, 0.42, 0.2, 0.07, 0.03]; // how much each step adds, tight to wide
   const down = GLOW.map(() => new THREE.WebGLRenderTarget(1, 1, HALF));
@@ -777,12 +800,10 @@ async function start(el, o, api, resolveReady) {
   const texel = (t) => px.set(1 / t.width, 1 / t.height);
   const shrink = pass({ tMap: { value: null }, uPx: { value: px }, uFirst: { value: 0 } }, /* glsl */`
     uniform sampler2D tMap; uniform vec2 uPx; uniform float uFirst; varying vec2 vUv;
-    ${UNSQUEEZE}
     vec3 tap(vec2 o){
       vec3 c = texture2D(tMap, vUv + o * uPx).rgb;
       if (uFirst < 0.5) return c;
-      c = unsqueeze(c);
-      return c * smoothstep(0.7, 1.2, max(c.r, max(c.g, c.b))); // only what is brighter than white glows
+      return c * smoothstep(0.4, 0.9, max(c.r, max(c.g, c.b))); // only bright things glow
     }
     void main(){
       vec3 c = tap(vec2(0.0)) * 0.125;
@@ -801,7 +822,7 @@ async function start(el, o, api, resolveReady) {
     }`);
   const finish = pass({
     tPicture: { value: null }, tGlow: { value: null }, uGlowSize: { value: glowSize },
-    uCrop: { value: cropUv }, uGlow: { value: 0.3 }, toneMappingExposure: exposure,
+    uCrop: { value: cropUv }, uGlow: { value: 0.18 }, toneMappingExposure: exposure,
   }, /* glsl */`
     uniform sampler2D tPicture; uniform sampler2D tGlow; uniform vec2 uGlowSize; uniform vec4 uCrop; uniform float uGlow;
     varying vec2 vUv;
@@ -830,8 +851,10 @@ async function start(el, o, api, resolveReady) {
   let crop = null;
   function drawScene() {
     floor.visible = false;
+    raw.value = 1;
     renderer.setRenderTarget(small);
     renderer.render(scene, camera);
+    raw.value = 0;
     floor.visible = true;
     if (crop) { camera.setViewOffset(viewW, viewH, crop.x, crop.y + liftNow, crop.w, crop.h); zoomNow = viewH / crop.h; }
     renderer.setRenderTarget(picture);
@@ -864,7 +887,7 @@ async function start(el, o, api, resolveReady) {
   const SLOW = 1 / 40;    // seconds per frame that count as slow...
   const CRAWL = 1 / 18;   // ...and as a real struggle, which allows the last step
   const GAIN = 0.88;      // a lower step has to cut the frame time at least this much to be kept
-  let q = 0;
+  let q = matchMedia("(pointer: coarse)").matches ? 1 : 0; // phones have less graphics memory: smaller mirror
   let sizeKey = "", heldResize = false;
   function resize(force) {
     const w = Math.max(1, el.clientWidth), h = Math.max(1, el.clientHeight);
@@ -921,7 +944,11 @@ async function start(el, o, api, resolveReady) {
     const vv = window.visualViewport;
     if (!vv || vv.scale < 1.05) return null;
     const r = el.getBoundingClientRect(), W = el.clientWidth, H = el.clientHeight;
-    const w = W / vv.scale, h = H / vv.scale;
+    // the canvas keeps its shape, so a hero shorter than the window needs a little more than its share
+    let z = Math.min(W / vv.width, H / vv.height);
+    if (Math.abs(z / vv.scale - 1) < 0.015 || z > vv.scale) z = vv.scale; // exact: one canvas pixel per screen pixel
+    if (z < 1.02) return null;
+    const w = W / z, h = H / z;
     const x = clamp(vv.offsetLeft - r.left, 0, W - w), y = clamp(vv.offsetTop - r.top, 0, H - h);
     return { x, y, w, h };
   }
