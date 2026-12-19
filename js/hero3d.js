@@ -585,14 +585,20 @@ async function start(el, o, api, resolveReady) {
     const top0 = el.getBoundingClientRect().top;
     return Math.min(...avoidEls.map((a) => a.getBoundingClientRect().top - top0));
   }
-  const ro = new ResizeObserver(() => { if (live) resize(); });
+  function onLayout() {
+    if (!live) return;
+    const was = sizeKey;
+    resize();
+    if (running && sizeKey !== was) composer.render(); // a resize wipes the canvas, so refill it before it is shown
+  }
+  const ro = new ResizeObserver(onLayout);
   ro.observe(el);
   avoidEls.forEach((a) => ro.observe(a));
   // moving the window to a screen with another pixel density does not change the element's size,
   // so the observer above never hears about it
   (function watchDensity() {
     matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
-      .addEventListener("change", () => { if (live) resize(); watchDensity(); }, { once: true });
+      .addEventListener("change", () => { onLayout(); watchDensity(); }, { once: true });
   })();
 
   // Center the name, then work out where each letter starts so that it begins fully off screen.
@@ -777,13 +783,15 @@ async function start(el, o, api, resolveReady) {
     if (!running) return;
     // Follow the real clock (a late frame catches up instead of freezing the motion); only a long
     // stall, such as a tab coming back, is cut short.
-    const dt = Math.min(1 / 15, (now - last) / 1000 || 0.016);
+    const gap = (now - last) / 1000 || 0.016;
+    const dt = Math.min(1 / 15, gap);
     last = now;
+    // anything that resizes comes before drawing, because a resize wipes the canvas
+    if (heldResize && !introPlaying()) resize();
+    if (!introPlaying()) adapt(gap); // never while the letters fly in: new buffers cost a frame or two
     if (Math.abs(liftGoal - liftNow) > 0.05) setLift(damp(liftNow, liftGoal, 5, dt));
     update(dt);
     composer.render();
-    if (heldResize && !introPlaying()) resize();
-    if (!introPlaying()) adapt(dt); // never while the letters fly in: new buffers cost a frame or two
     raf = requestAnimationFrame(tick);
   }
   // Adaptive quality. Slow frames do not always mean a slow graphics chip: a screen or a battery
@@ -792,6 +800,11 @@ async function start(el, o, api, resolveReady) {
   let slow = 0, fast = 0, trial = null, settled = false, retried = false;
   function setQuality(n) { q = n; resize(); }
   function adapt(dt) {
+    if (dt > 0.6) { // a covered or throttled window, not a slow chip: forget the streak and start over
+      slow = fast = 0;
+      if (trial) { const back = trial.from; trial = null; setQuality(back); }
+      return;
+    }
     if (trial) {
       if (trial.skip-- > 0) return; // the first frames after a change pay for new buffers
       trial.sum += dt;
@@ -804,13 +817,13 @@ async function start(el, o, api, resolveReady) {
     }
     ema = ema * 0.95 + dt * 0.05;
     slow = ema > SLOW ? slow + 1 : 0;
-    fast = ema < 1 / 50 ? fast + 1 : 0;
+    fast = ema < 1 / 50 ? fast + dt : 0;
     const bottom = ema > CRAWL ? QUALITY.length - 1 : LOWEST;
     if (slow > 90 && q < bottom && !settled) {
       trial = { from: q, was: ema, skip: 6, n: 0, sum: 0 };
       slow = 0;
       setQuality(bottom);
-    } else if (fast > 600 && q >= LOWEST && !retried) {
+    } else if (fast > 10 && q >= LOWEST && !retried) {
       retried = true; // smooth for ten seconds: whatever was slowing things down is over, so sharpen up again
       fast = 0;
       setQuality(1);
@@ -863,6 +876,7 @@ async function start(el, o, api, resolveReady) {
     if (atLow < atTop * GAIN) {
       // lowering does help: take the sharpest step that is about as quick as the lowest one
       chosen = low; took = atLow;
+      if (low > LOWEST) retried = true; // this machine truly struggles: do not try sharpening up later
       for (let n = top + 1; n < low; n++) {
         const t = await measure(n);
         if (t <= Math.max(SLOW, atLow * 1.1)) { chosen = n; took = t; break; }
