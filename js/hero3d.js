@@ -587,9 +587,10 @@ async function start(el, o, api, resolveReady) {
   }
   function onLayout() {
     if (!live) return;
-    const was = sizeKey;
+    const size = () => sizeKey.split("|")[0], was = size();
     resize();
-    if (running && sizeKey !== was) composer.render(); // a resize wipes the canvas, so refill it before it is shown
+    // a new size wipes the canvas, so redraw it (same moment, same camera) before it is shown
+    if (running && size() !== was) renderOnce();
   }
   const ro = new ResizeObserver(onLayout);
   ro.observe(el);
@@ -876,7 +877,6 @@ async function start(el, o, api, resolveReady) {
     if (atLow < atTop * GAIN) {
       // lowering does help: take the sharpest step that is about as quick as the lowest one
       chosen = low; took = atLow;
-      if (low > LOWEST) retried = true; // this machine truly struggles: do not try sharpening up later
       for (let n = top + 1; n < low; n++) {
         const t = await measure(n);
         if (t <= Math.max(SLOW, atLow * 1.1)) { chosen = n; took = t; break; }
