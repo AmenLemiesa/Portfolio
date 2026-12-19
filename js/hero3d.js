@@ -413,12 +413,9 @@ async function start(el, o, api, resolveReady) {
       void main(){
         #include <logdepthbuf_fragment>
         vec2 uvp = vUv.xy / vUv.w;
-        float k = 0.0025;
-        vec3 r = texture2D(tDiffuse, uvp).rgb * 0.28
-               + texture2D(tDiffuse, uvp + vec2( k, 0.0)).rgb * 0.18
-               + texture2D(tDiffuse, uvp + vec2(-k, 0.0)).rgb * 0.18
-               + texture2D(tDiffuse, uvp + vec2(0.0,  2.0*k)).rgb * 0.18
-               + texture2D(tDiffuse, uvp + vec2(0.0, -2.0*k)).rgb * 0.18;
+        // one clean sample: averaging a few offset ones showed up as double outlines
+        vec3 r = texture2D(tDiffuse, uvp).rgb;
+        r /= 1.0 + 0.8 * max(r.r, max(r.g, r.b)); // rein in the bright lines so the name stays the brightest thing
         vec2 p = vWorld.xz;
         float d = length((p - vec2(0.0, -0.3)) * vec2(0.62, 1.0));
         float fade = smoothstep(6.8, 0.8, d);
@@ -442,6 +439,16 @@ async function start(el, o, api, resolveReady) {
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(0, -0.131, -0.3);
   scene.add(floor);
+  // The mirror draws the scene flipped left to right, so the sideways lens shift from centerName()
+  // has to flip too. Otherwise the mirror picture stops short of one side of the screen and its
+  // last pixels smear into long horizontal lines there.
+  const drawMirror = floor.onBeforeRender;
+  floor.onBeforeRender = function (r, s, cam) {
+    const e = cam.projectionMatrix.elements;
+    e[8] = -e[8];
+    drawMirror.call(this, r, s, cam);
+    e[8] = -e[8];
+  };
 
   // ------------------------------------------------------------ lidar point cloud on every letter
   const pointMat = new THREE.ShaderMaterial({
@@ -515,24 +522,37 @@ async function start(el, o, api, resolveReady) {
   const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
   const composer = new EffectComposer(renderer, rt);
   composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.32, 0.18, 1.0);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.26, 0, 1.0);
+  // Keep the glow close to the lines. The two widest layers are turned well down, because they
+  // spread a grey fog over the letter faces that made the whole logo look out of focus.
+  bloom.compositeMaterial.uniforms.bloomFactors.value = [1.0, 0.7, 0.35, 0.12, 0.05];
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
   // ------------------------------------------------------------ sizing + quality
-  // Pixel density for the whole post-processing chain. Before the scene is shown, a short unseen
-  // warm-up steps down this ladder until frames keep up; after the intro it can step down again.
-  const QUALITY = [2, 1.75, 1.5, 1.25, 1];
-  // phones start a notch lower and step down further if they still struggle
-  let q = matchMedia("(pointer: coarse)").matches ? 2 : 0, slowFrames = 0; // phones start at 1.5x
+  // Each step is a pixel density for the picture and a share of it for the mirror in the floor.
+  // Sharpness is what people notice, so the mirror gives way first and the density stays at 1.5
+  // or more on high-density screens. The last step is only for machines that truly struggle.
+  const QUALITY = [
+    { density: 2, mirror: 1 },
+    { density: 2, mirror: 0.6 },
+    { density: 1.5, mirror: 0.6 },
+    { density: 1, mirror: 0.6 },
+  ];
+  const LOWEST = 2;       // the lowest step in normal use
+  const SLOW = 1 / 40;    // seconds per frame that count as slow...
+  const CRAWL = 1 / 18;   // ...and as a real struggle, which allows the last step
+  const GAIN = 0.88;      // a lower step has to cut the frame time at least this much to be kept
+  let q = 0;
   let sizeKey = "", heldResize = false;
   function resize(force) {
     const w = Math.max(1, el.clientWidth), h = Math.max(1, el.clientHeight);
-    const dpr = Math.min(window.devicePixelRatio || 1, QUALITY[q]);
+    const dpr = Math.min(window.devicePixelRatio || 1, QUALITY[q].density);
     // Layout observers fire for many reasons (fonts arriving, the button settling). Skip the work
     // when nothing that matters changed, and while the letters are flying in, hold a change that
     // only moves the buttons until they land, so the picture never jumps mid-flight.
-    const key = w + "x" + h + "@" + dpr;
+    const mirror = QUALITY[q].mirror;
+    const key = w + "x" + h + "@" + dpr + "/" + mirror;
     const room = Math.round(roomAbove(h));
     if (!force && key + "|" + room === sizeKey) return;
     const roomOnly = !force && sizeKey.startsWith(key + "|");
@@ -555,7 +575,7 @@ async function start(el, o, api, resolveReady) {
     baseDist = Math.max(10.4, 5.6 / Math.tan(hfov / 2));
     frame(w, h);
     pointMat.uniforms.uPixel.value = h * dpr / 900;
-    floor.getRenderTarget().setSize(Math.round(w * dpr * 0.6), Math.round(h * dpr * 0.6));
+    floor.getRenderTarget().setSize(Math.round(w * dpr * mirror), Math.round(h * dpr * mirror));
     if (!running) renderOnce();
   }
   const avoidEls = o.avoid ? [...document.querySelectorAll(o.avoid)] : [];
@@ -568,6 +588,12 @@ async function start(el, o, api, resolveReady) {
   const ro = new ResizeObserver(() => { if (live) resize(); });
   ro.observe(el);
   avoidEls.forEach((a) => ro.observe(a));
+  // moving the window to a screen with another pixel density does not change the element's size,
+  // so the observer above never hears about it
+  (function watchDensity() {
+    matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+      .addEventListener("change", () => { if (live) resize(); watchDensity(); }, { once: true });
+  })();
 
   // Center the name, then work out where each letter starts so that it begins fully off screen.
   // The check covers the camera's whole pointer range, so moving the mouse never reveals a letter
@@ -757,14 +783,38 @@ async function start(el, o, api, resolveReady) {
     update(dt);
     composer.render();
     if (heldResize && !introPlaying()) resize();
-    // adaptive quality: step down if we keep missing ~40 fps, but never while the letters fly in,
-    // since rebuilding the buffers costs a frame or two
-    ema = ema * 0.95 + dt * 0.05;
-    if (introPlaying()) slowFrames = 0;
-    else if (ema > 1 / 40 && q < QUALITY.length - 1) {
-      if (++slowFrames > 90) { q++; slowFrames = 0; ema = 1 / 60; resize(); }
-    } else slowFrames = 0;
+    if (!introPlaying()) adapt(dt); // never while the letters fly in: new buffers cost a frame or two
     raf = requestAnimationFrame(tick);
+  }
+  // Adaptive quality. Slow frames do not always mean a slow graphics chip: a screen or a battery
+  // saver that caps the frame rate looks the same from here. So when frames are late, try a lower
+  // step for a moment and keep it only if it really helps; otherwise go back and stay sharp.
+  let slow = 0, fast = 0, trial = null, settled = false, retried = false;
+  function setQuality(n) { q = n; resize(); }
+  function adapt(dt) {
+    if (trial) {
+      if (trial.skip-- > 0) return; // the first frames after a change pay for new buffers
+      trial.sum += dt;
+      if (++trial.n < 45) return;
+      const now = trial.sum / trial.n;
+      if (now > trial.was * GAIN) { setQuality(trial.from); settled = true; }
+      ema = now;
+      trial = null;
+      return;
+    }
+    ema = ema * 0.95 + dt * 0.05;
+    slow = ema > SLOW ? slow + 1 : 0;
+    fast = ema < 1 / 50 ? fast + 1 : 0;
+    const bottom = ema > CRAWL ? QUALITY.length - 1 : LOWEST;
+    if (slow > 90 && q < bottom && !settled) {
+      trial = { from: q, was: ema, skip: 6, n: 0, sum: 0 };
+      slow = 0;
+      setQuality(bottom);
+    } else if (fast > 600 && q >= LOWEST && !retried) {
+      retried = true; // smooth for ten seconds: whatever was slowing things down is over, so sharpen up again
+      fast = 0;
+      setQuality(1);
+    }
   }
   function wake() {
     if (!live) return;
@@ -783,7 +833,7 @@ async function start(el, o, api, resolveReady) {
   //    framing is worked out once;
   // 2. compile every shader, in the background where the browser supports it;
   // 3. draw a few frames unseen (this also builds the mirror and glow passes and uploads every
-  //    texture) and step the quality down until frames keep up.
+  //    texture) and pick the sharpest step that keeps up.
   // The intro clock only starts once the scene is on screen.
   const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
   if (document.fonts && document.fonts.ready) {
@@ -793,22 +843,34 @@ async function start(el, o, api, resolveReady) {
   if (renderer.compileAsync) await renderer.compileAsync(scene, camera);
   else renderer.compile(scene, camera);
   renderOnce();
-  for (let round = 0; round < QUALITY.length; round++) {
+  const measure = async (n) => {
+    if (n !== q) { q = n; resize(true); composer.render(); await nextFrame(); }
     const times = [];
     let prev = await nextFrame();
     for (let i = 0; i < 6; i++) {
       composer.render();
       const now = await nextFrame();
-      times.push(now - prev);
+      times.push((now - prev) / 1000);
       prev = now;
     }
-    times.sort((a, b) => a - b);
-    api.warmup = { quality: QUALITY[q], medianMs: Math.round(times[3] * 10) / 10 };
-    if (times[3] < 25 || q >= QUALITY.length - 1) break;
-    q++;
-    resize(true);
-    composer.render();
+    return times.sort((a, b) => a - b)[3];
+  };
+  const top = q, atTop = await measure(top);
+  let chosen = top, took = atTop;
+  if (atTop > SLOW) {
+    const low = atTop > CRAWL ? QUALITY.length - 1 : LOWEST;
+    const atLow = await measure(low);
+    if (atLow < atTop * GAIN) {
+      // lowering does help: take the sharpest step that is about as quick as the lowest one
+      chosen = low; took = atLow;
+      for (let n = top + 1; n < low; n++) {
+        const t = await measure(n);
+        if (t <= Math.max(SLOW, atLow * 1.1)) { chosen = n; took = t; break; }
+      }
+    }
+    if (q !== chosen) { q = chosen; resize(true); composer.render(); }
   }
+  api.warmup = { density: QUALITY[q].density, medianMs: Math.round(took * 10000) / 10 };
   live = true;
   requestAnimationFrame(() => {
     el.classList.add("h3d-live");
