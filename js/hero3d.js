@@ -16,6 +16,10 @@
  *   data-autostart="false" waits for hero.replay() instead of playing the intro on load
  *   data-avoid=".controls" keeps the logo and its plinth above these elements (a selector)
  *
+ * How it stays crisp: the neon lines are exact shapes with smoothed edges, not model triangles
+ * (readLines, LINE_VS/FS), and when the visitor zooms in, the canvas redraws just the part on
+ * screen at full detail (setCrop).
+ *
  * API: window.hero3d.replay(), .toggle(letterName), .ready (Promise)
  * Fires "hero3d:ready" and "hero3d:fallback" events on the container.
  */
@@ -24,7 +28,7 @@ const CSS = `
 .h3d{position:relative;overflow:hidden;background:#000;isolation:isolate}
 .h3d>canvas,.h3d>.h3d-poster{position:absolute;inset:0;width:100%;height:100%;display:block}
 .h3d>.h3d-poster{object-fit:cover;object-position:50% 55%;transition:opacity .9s ease}
-.h3d>canvas{opacity:0;transition:opacity .9s ease;touch-action:pan-y}
+.h3d>canvas{opacity:0;transition:opacity .9s ease;touch-action:pan-y pinch-zoom}
 .h3d.h3d-live>canvas{opacity:1}
 .h3d.h3d-live>.h3d-poster{opacity:0;pointer-events:none}
 .h3d.h3d-hover>canvas{cursor:pointer}
@@ -130,6 +134,171 @@ export function offscreenDistance(camera, center, r, dir, floorY, tmp) {
   return 60;
 }
 
+// ------------------------------------------------------------ crisp lines
+// The neon lines are far brighter than white. Ordinary anti-aliasing averages that brightness and
+// only then squeezes it to what a screen can show, so a pixel barely touched by a line still comes
+// out white and the edges turn into stairs. So everything is drawn already squeezed into 0..1
+// (SQUEEZE), smoothed there, and opened up again at the very end (UNSQUEEZE).
+const SQUEEZE = `vec3 squeeze(vec3 c){ return c / (1.0 + max(c.r, max(c.g, c.b))); }\n`;
+const UNSQUEEZE = `vec3 unsqueeze(vec3 c){ return c / max(1.0 - max(c.r, max(c.g, c.b)), 0.08); }\n`;
+
+// The model holds each line as a thin strip of triangles. Read the strips back as plain segments
+// (two ends, a width and the way the strip faces) so they can be drawn as exact shapes.
+// `boxes` is for lines modelled as little boxes instead of flat strips.
+export function readLines(geometry, boxes = false) {
+  const pos = geometry.attributes.position, idx = geometry.index;
+  const P = (i) => [pos.getX(i), pos.getY(i), pos.getZ(i)];
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  // group triangles into pieces: a strip is flat, so its triangles share an edge and face the same
+  // way; a box only needs a shared edge
+  const n = idx ? idx.count : pos.count, at = (k) => (idx ? idx.getX(k) : k);
+  const all = [];
+  for (let k = 0; k < n; k += 3) all.push([at(k), at(k + 1), at(k + 2)]);
+  const facing = all.map(([a, b, c]) => {
+    const u = sub(P(b), P(a)), v = sub(P(c), P(a));
+    const f = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], l = Math.hypot(...f) || 1;
+    return f.map((x) => x / l);
+  });
+  const parent = all.map((_, i) => i);
+  const find = (i) => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
+  const shared = new Map();
+  const names = new Map(), name = (i) => { const k = P(i).join(); if (!names.has(k)) names.set(k, names.size); return names.get(k); };
+  const edge = (a, b) => { a = name(a); b = name(b); return a < b ? a + "," + b : b + "," + a; };
+  all.forEach((t, i) => {
+    for (let e = 0; e < 3; e++) {
+      const k = edge(t[e], t[(e + 1) % 3]);
+      for (const j of shared.get(k) || []) if (boxes || dot(facing[i], facing[j]) > 0.99) parent[find(i)] = find(j);
+      shared.set(k, [...(shared.get(k) || []), i]);
+    }
+  });
+  const pieces = new Map();
+  all.forEach((t, i) => { const root = find(i); pieces.set(root, [...(pieces.get(root) || []), t]); });
+  const out = [];
+  for (const tris of pieces.values()) {
+    if (tris.length < 2) continue; // the small corner triangles: the round line ends cover those
+    const ids = [...new Set(tris.flat())];
+    let axis, normal;
+    if (boxes) {
+      const lo = [0, 1, 2].map((c) => Math.min(...ids.map((i) => P(i)[c])));
+      const hi = [0, 1, 2].map((c) => Math.max(...ids.map((i) => P(i)[c])));
+      const size = sub(hi, lo), c = size.indexOf(Math.max(...size));
+      axis = [0, 1, 2].map((d) => (d === c ? 1 : 0));
+      normal = [0, 0, 0]; // seen from every side
+    } else {
+      // the strip runs along its longest outer edge (an edge that belongs to one triangle only)
+      const edges = new Map();
+      for (const t of tris) for (let e = 0; e < 3; e++) {
+        const a = t[e], b = t[(e + 1) % 3], k = edge(a, b);
+        edges.set(k, edges.has(k) ? null : [a, b]);
+      }
+      let best = 0;
+      for (const e of edges.values()) {
+        if (!e) continue;
+        const d = sub(P(e[1]), P(e[0])), l = Math.hypot(...d);
+        if (l > best) { best = l; axis = d.map((x) => x / l); }
+      }
+      normal = facing[all.indexOf(tris[0])];
+    }
+    // The strip has two long sides. At sharp corners one of them runs past the tip and the other
+    // stops short; the side on the letter's true outline (nearer the middle of its thickness) ends
+    // exactly at the tip, so take the ends from that one and step half a width in from it.
+    const o0 = P(ids[0]);
+    const off = ids.map((i) => { const d = sub(P(i), o0), t = dot(d, axis); return d.map((x, c) => x - axis[c] * t); });
+    const far = off.reduce((m, d) => (Math.hypot(...d) > Math.hypot(...m) ? d : m), [0, 0, 0]);
+    const width = Math.hypot(...far) || 1e-4;
+    const side = off.map((d) => dot(d, far) / (width * width)); // 0 on one long side, 1 on the other
+    const depth = (pick) => { const own = ids.filter((_, k) => pick(side[k])); return own.reduce((t, i) => t + Math.abs(pos.getZ(i)), 0) / own.length; };
+    const z0 = depth((x) => x < 0.5), z1 = depth((x) => x >= 0.5);
+    const use = Math.abs(z0 - z1) < 1e-4 ? () => true : z0 < z1 ? (x) => x < 0.5 : (x) => x >= 0.5;
+    const along = ids.map((i) => dot(sub(P(i), o0), axis));
+    // the ends of the other side: corners of the flat face, which neighboring strips share
+    const rim = ids.filter((_, k) => !use(side[k])).sort((i, j) => along[ids.indexOf(i)] - along[ids.indexOf(j)]);
+    const reach = along.filter((_, k) => use(side[k]));
+    const point = (t) => o0.map((x, c) => x + axis[c] * t + far[c] * 0.5);
+    out.push({ a: point(Math.min(...reach)), b: point(Math.max(...reach)), width, normal, axis, rim: rim.length ? [rim[0], rim[rim.length - 1]] : [] });
+  }
+  // Join neighbors: both lines end where their middles cross. At needle-sharp corners carry on to
+  // the very tip instead, as the strips do.
+  const corners = new Map(), joints = [];
+  for (const l of out) (l.rim || []).forEach((i, e) => { const k = name(i); corners.set(k, [...(corners.get(k) || []), { l, end: e ? "b" : "a", rim: P(i) }]); });
+  for (const pair of corners.values()) {
+    if (pair.length !== 2) continue;
+    const [m, n] = pair, d = sub(n.l[n.end], m.l[m.end]), c = dot(m.l.axis, n.l.axis), det = 1 - c * c;
+    if (det < 1e-4) continue;
+    const dm = dot(d, m.l.axis), dn = dot(d, n.l.axis), tm = (dm - c * dn) / det, tn = (c * dm - dn) / det;
+    let joint = m.l.a.map((_, k) => (m.l[m.end][k] + m.l.axis[k] * tm + n.l[n.end][k] + n.l.axis[k] * tn) / 2);
+    const out1 = m.end === "b" ? m.l.axis : m.l.axis.map((x) => -x), out2 = n.end === "b" ? n.l.axis : n.l.axis.map((x) => -x);
+    if (dot(out1, out2) > 0.8) {
+      const tip = dot(sub(pair[0].rim, joint), out1) > 0 ? pair[0].rim : joint.map((x, k) => 2 * x - pair[0].rim[k]);
+      joint = tip.map((x, k) => (k === 2 ? joint[2] : x));
+    }
+    m.l[m.end] = joint; n.l[n.end] = joint;
+    // the two walls that meet here, and whether the corner points outward
+    const wall = (l) => { const w = [l.normal[0], l.normal[1], 0], k = Math.hypot(...w) || 1; return w.map((x) => x / k); };
+    joints.push({ at: joint, walls: [wall(m.l), wall(n.l)], outward: dot(wall(n.l), out1) > 0, sharp: dot(out1, out2) > 0.8 });
+  }
+  // The short lines from front to back follow the edge between two walls. They are drawn while
+  // that edge faces the camera; in an inner corner, only while both walls do.
+  for (const l of out) if (l.rim && !l.rim.length && joints.length) {
+    const gap = (j, e) => Math.hypot(...sub(j.at, l[e]));
+    const near = (e) => joints.reduce((best, j) => (gap(j, e) < gap(best, e) ? j : best));
+    const j = near("a");
+    [l.normal, l.normal2] = j.walls;
+    l.inner = !j.outward;
+    if (j.sharp && j.outward) { l.b = near("b").at; l.a = j.at; }
+  }
+  // one even width: around sharp corners the model's strips get wider or pinch to nothing
+  if (!boxes) { const w = out.map((l) => l.width).sort((x, y) => x - y)[out.length >> 1]; out.forEach((l) => (l.width = w)); }
+  return out;
+}
+
+const LINE_VS = /* glsl */`
+  uniform vec2 uRes; uniform float uScale;
+  attribute vec3 aA; attribute vec3 aB; attribute vec3 aN; attribute vec4 aM; attribute float aW;
+  varying vec2 vP; varying vec2 vA; varying vec2 vB; varying vec2 vR; varying float vFace; varying float vX;
+  void main(){
+    vec3 a = (modelViewMatrix * vec4(aA, 1.0)).xyz, b = (modelViewMatrix * vec4(aB, 1.0)).xyz;
+    vec3 ray = normalize((a + b) * 0.5);
+    float flat_ = dot(aN, aN);
+    float f1 = dot(normalize(normalMatrix * aN), -ray), f2 = dot(normalize(normalMatrix * aM.xyz), -ray);
+    float facing = flat_ < 0.5 ? 1.0 : aM.w > 0.5 ? min(f1, f2) : dot(normalize(normalMatrix * (aN + aM.xyz)), -ray);
+    vFace = smoothstep(0.02, 0.12, facing); // strips turning away from the camera fade instead of breaking into dots
+    float near = -0.11;
+    if (vFace <= 0.0 || (a.z > near && b.z > near)) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+    if (a.z > near) a = mix(b, a, (b.z - near) / (b.z - a.z));
+    if (b.z > near) b = mix(a, b, (a.z - near) / (a.z - b.z));
+    // pull the line a hair toward the camera (along the view ray, so it does not move on screen)
+    // to keep it on top of the surface that it lies on
+    a *= 1.0 - 0.03 / length(a); b *= 1.0 - 0.03 / length(b);
+    vec4 ca = projectionMatrix * vec4(a, 1.0), cb = projectionMatrix * vec4(b, 1.0);
+    vec3 na = ca.xyz / ca.w, nb = cb.xyz / cb.w;
+    vec2 pa = (na.xy * 0.5 + 0.5) * uRes, pb = (nb.xy * 0.5 + 0.5) * uRes;
+    float px = 0.22 * uScale * aW * (flat_ < 0.5 ? 1.0 : mix(0.6, 1.0, smoothstep(0.1, 0.6, facing))) * projectionMatrix[1][1] * uRes.y;
+    vec2 radius = px / vec2(ca.w, cb.w);
+    vec2 d = pb - pa; float len = length(d);
+    d = len > 1e-4 ? d / len : vec2(1.0, 0.0);
+    float pad = max(max(radius.x, radius.y), 0.5) + 1.5;
+    bool second = position.x > 0.0;
+    vec2 p = (second ? pb + d * pad : pa - d * pad) + vec2(-d.y, d.x) * position.y * pad;
+    vP = p; vA = pa; vB = pb; vR = radius;
+    vX = (modelMatrix * vec4(second ? aB : aA, 1.0)).x;
+    gl_Position = vec4(p / uRes * 2.0 - 1.0, clamp(second ? nb.z : na.z, -1.0, 1.0), 1.0);
+  }`;
+const LINE_FS = /* glsl */`
+  uniform vec3 uColor; uniform float uI; uniform float uAlpha; uniform float uFade;
+  varying vec2 vP; varying vec2 vA; varying vec2 vB; varying vec2 vR; varying float vFace; varying float vX;
+  ${SQUEEZE}
+  void main(){
+    vec2 ab = vB - vA, ap = vP - vA;
+    float t = clamp(dot(ap, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+    float r = mix(vR.x, vR.y, t);
+    float rr = max(r, 0.5); // never thinner than a pixel: thinner lines get fainter instead of breaking up
+    float cover = (1.0 - smoothstep(rr - 0.7, rr + 0.7, length(ap - ab * t))) * min(1.0, r / rr);
+    float i = uI * mix(1.0, 1.0 - smoothstep(0.25, 1.0, abs(vX - 0.8) / 8.0), uFade);
+    gl_FragColor = vec4(squeeze(uColor * i), cover * vFace * uAlpha * min(1.0, i * 2.0));
+  }`;
+
 export function mount(el, opts = {}) {
   injectCSS();
   el.classList.add("h3d");
@@ -179,14 +348,9 @@ export function mount(el, opts = {}) {
 }
 
 async function start(el, o, api, resolveReady) {
-  const [THREE, { GLTFLoader }, { EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass },
-    { RoomEnvironment }, { Reflector }, { MeshSurfaceSampler }] = await Promise.all([
+  const [THREE, { GLTFLoader }, { RoomEnvironment }, { Reflector }, { MeshSurfaceSampler }] = await Promise.all([
     import("three"),
     import("three/addons/loaders/GLTFLoader.js"),
-    import("three/addons/postprocessing/EffectComposer.js"),
-    import("three/addons/postprocessing/RenderPass.js"),
-    import("three/addons/postprocessing/UnrealBloomPass.js"),
-    import("three/addons/postprocessing/OutputPass.js"),
     import("three/addons/environments/RoomEnvironment.js"),
     import("three/addons/objects/Reflector.js"),
     import("three/addons/math/MeshSurfaceSampler.js"),
@@ -197,8 +361,6 @@ async function start(el, o, api, resolveReady) {
   // ------------------------------------------------------------ renderer
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
   renderer.setClearColor(0x000000, 1);
-  renderer.toneMapping = THREE.AgXToneMapping;
-  renderer.toneMappingExposure = 0.95; // EXPOSURE, dimmed while scrolling away
   const canvas = renderer.domElement;
   canvas.setAttribute("aria-hidden", "true");
   el.appendChild(canvas);
@@ -216,7 +378,7 @@ async function start(el, o, api, resolveReady) {
   const TARGET = new THREE.Vector3(0.1, 0.75, -0.3);
   const CAM_DIR = new THREE.Vector3(-2.3, 1.85, 10.1).normalize(); // same view as the Blender poster
   const UP = new THREE.Vector3(0, 1, 0);
-  const EXPOSURE = 0.95;
+  const EXPOSURE = 0.95; // dimmed while scrolling away
   const tmpV = new THREE.Vector3();
   let baseDist = 10.4;
 
@@ -236,6 +398,50 @@ async function start(el, o, api, resolveReady) {
   scene.add(root);
 
   const byName = (n) => root.getObjectByName(n);
+
+  // every surface writes squeezed light (see SQUEEZE)
+  const squeezed = (m) => {
+    m.onBeforeCompile = (sh) => {
+      sh.fragmentShader = sh.fragmentShader
+        .replace("void main() {", SQUEEZE + "void main() {")
+        .replace("#include <tonemapping_fragment>", "gl_FragColor.rgb = squeeze(gl_FragColor.rgb);");
+    };
+    m.needsUpdate = true;
+    return m;
+  };
+  root.traverse((m) => { if (m.isMesh) squeezed(m.material); });
+
+  // a set of lines that shares one color and brightness
+  const quad = new Float32Array([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0]);
+  const view4 = new THREE.Vector4();
+  let zoomNow = 1; // how far the picture being drawn is zoomed in
+  function makeLines(lines, color, intensity, { fade = 0 } = {}) {
+    const g = new THREE.InstancedBufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(quad, 3));
+    g.setIndex([0, 1, 2, 0, 2, 3]);
+    const put = (name, size, get) => g.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(lines.flatMap(get)), size));
+    put("aA", 3, (l) => l.a); put("aB", 3, (l) => l.b); put("aN", 3, (l) => l.normal); put("aM", 4, (l) => [...(l.normal2 || l.normal), l.inner ? 1 : 0]); put("aW", 1, (l) => [l.width]);
+    g.instanceCount = lines.length;
+    const mat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, vertexShader: LINE_VS, fragmentShader: LINE_FS,
+      uniforms: {
+        uRes: { value: new THREE.Vector2(1, 1) }, uScale: { value: 1 }, uColor: { value: new THREE.Color(color) },
+        uI: { value: intensity }, uAlpha: { value: 1 }, uFade: { value: fade },
+      },
+    });
+    const mesh = new THREE.Mesh(g, mat);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 3;
+    mesh.onBeforeRender = (rend, sc, cam) => {
+      // the same line is drawn into the picture, the mirror and the glow, each with its own size;
+      // world scale comes from the letters, which grow as they land
+      rend.getCurrentViewport(view4);
+      mat.uniforms.uRes.value.set(view4.z, view4.w);
+      mat.uniforms.uScale.value = mesh.matrixWorld.getMaxScaleOnAxis();
+      mat.uniformsNeedUpdate = true;
+    };
+    return mesh;
+  }
   const R = rng(1337);
 
   // ------------------------------------------------------------ letters
@@ -255,10 +461,10 @@ async function start(el, o, api, resolveReady) {
     };
     g.traverse((m) => {
       if (!m.isMesh) return;
-      m.material = m.material.clone();
+      m.material = squeezed(m.material.clone());
       if (m.material.name === "EdgeGlow") {
-        L.edge = m.material;
-        L.edgeBase = m.material.emissiveIntensity || 7;
+        L.edgeMesh = m;
+        L.edgeBase = m.material.emissiveIntensity || 4;
       } else {
         L.face = m.material;
         L.face.emissive = new THREE.Color(0xffffff);
@@ -269,6 +475,12 @@ async function start(el, o, api, resolveReady) {
       m.userData.letter = L;
       if (!pickables.includes(m)) pickables.push(m); // edges are clickable too
     });
+    if (L.edgeMesh) {
+      const lines = makeLines(readLines(L.edgeMesh.geometry), 0xffffff, L.edgeBase);
+      L.edge = lines.material;
+      L.edgeMesh.add(lines);
+      if (L.face) L.edgeMesh.material = L.face; // what is left of the strip closes the letter's bevel
+    }
     letters.push(L);
   }
 
@@ -281,7 +493,7 @@ async function start(el, o, api, resolveReady) {
   for (const L of letters) {
     const box = new THREE.Box3();
     L.g.traverse((m) => {
-      if (!m.isMesh) return;
+      if (!m.isMesh || m.geometry.isInstancedBufferGeometry) return;
       const a = m.geometry.attributes.position;
       const step = Math.max(1, Math.floor(a.count / 300));
       for (let k = 0; k < a.count; k += step) namePts.push(new THREE.Vector3().fromBufferAttribute(a, k).applyMatrix4(m.matrixWorld));
@@ -293,7 +505,7 @@ async function start(el, o, api, resolveReady) {
   }
   const basePts = [];
   ["Plinth", "MaizeStrip", "PlinthTicks"].forEach((n) => { const b = byName(n); b && b.traverse((m) => {
-    if (!m.isMesh) return;
+    if (!m.isMesh || m.geometry.isInstancedBufferGeometry) return;
     const a = m.geometry.attributes.position;
     for (let k = 0; k < a.count; k++) basePts.push(new THREE.Vector3().fromBufferAttribute(a, k).applyMatrix4(m.matrixWorld));
   }); });
@@ -306,16 +518,27 @@ async function start(el, o, api, resolveReady) {
   // fixed pieces
   const strip = byName("MaizeStrip");
   const ticks = byName("PlinthTicks");
-  const stripMat = strip && strip.material;
-  const stripBase = stripMat ? stripMat.emissiveIntensity : 9;
+  const toLines = (mesh, boxes) => {
+    const base = mesh.material;
+    const lines = makeLines(readLines(mesh.geometry, boxes), base.emissive, base.emissiveIntensity);
+    mesh.add(lines);
+    return lines;
+  };
+  // the model's own strips turn black and the lines shine on top of them
+  const dark = squeezed(new THREE.MeshBasicMaterial({ color: 0x000000 }));
+  const stripLines = strip && toLines(strip, true);
+  if (strip) strip.material = dark;
+  const stripMat = stripLines && stripLines.material;
+  const stripBase = stripMat ? stripMat.uniforms.uI.value : 3;
   const hudMats = [];
-  [ticks].forEach((r) => r && r.traverse((m) => {
-    if (m.isMesh) {
-      m.material = m.material.clone();
-      m.material.transparent = true;
-      hudMats.push(m.material);
-    }
-  }));
+  if (ticks) {
+    hudMats.push(toLines(ticks, true).material);
+    ticks.material = dark;
+  }
+  const plinth = byName("Plinth");
+  plinth && [...plinth.children, plinth].forEach((m) => {
+    if (m.isMesh && m.material.name === "PlinthEdge") { toLines(m, false); m.material = dark; }
+  });
 
   // ------------------------------------------------------------ CAD backdrop
   // The model ships the grid as thin strips for the Blender poster. On screen those are
@@ -335,6 +558,7 @@ async function start(el, o, api, resolveReady) {
       uniform float uOn; uniform float uMinor; uniform float uMajor; uniform float uBack;
       uniform float uScan; uniform float uScanOn; uniform vec2 uPtr; uniform float uPtrOn;
       varying vec3 vW;
+      ${SQUEEZE}
       float grid(vec2 p, float step, float px, out float density){
         vec2 g = p / step; vec2 fw = max(fwidth(g), vec2(1e-5));
         vec2 a = abs(fract(g - 0.5) - 0.5) / fw;
@@ -359,7 +583,7 @@ async function start(el, o, api, resolveReady) {
         // scan band: maize light travelling along x with the lidar sweep
         float bx = (p.x - uScan) * 1.5; float band = exp(-bx * bx) * uScanOn;
         col += vec3(1.0, 0.6, 0.0) * band * (max(mn, mj) * 0.55 + 0.012) * f;
-        gl_FragColor = vec4(col * uOn, 1.0);
+        gl_FragColor = vec4(squeeze(col * uOn), 1.0);
       }`,
   });
   const wall = byName("BG_Wall");
@@ -370,14 +594,12 @@ async function start(el, o, api, resolveReady) {
   const ptrHit = new THREE.Vector3(), ptrTarget = new THREE.Vector2(0, 0.6);
 
   // horizon: a thin line of light where the wall meets the floor, fading toward both ends
-  const horizonMat = new THREE.ShaderMaterial({
-    uniforms: { uOn: { value: 0 }, uK: { value: 0.9 } },
-    vertexShader: WORLD_VS,
-    fragmentShader: `uniform float uOn; uniform float uK; varying vec3 vW;
-      void main(){ float f = 1.0 - smoothstep(0.25, 1.0, abs(vW.x - 0.8) / 8.0); gl_FragColor = vec4(vec3(uK * f * uOn), 1.0); }`,
-  });
   const horizon = byName("BG_Horizon");
-  horizon && horizon.traverse((m) => { if (m.isMesh) { m.material = horizonMat; m.renderOrder = 1; } });
+  if (horizon) horizon.visible = false;
+  const horizonLine = makeLines([{ a: [-9, -0.118, -4.98], b: [11, -0.118, -4.98], width: 0.014, normal: [0, 0, 0] }], 0xffffff, 0, { fade: 1 });
+  const horizonMat = horizonLine.material;
+  horizonLine.renderOrder = 1;
+  scene.add(horizonLine);
 
   // ------------------------------------------------------------ reflective floor (replaces the baked Ground mesh)
   const groundMesh = byName("Ground");
@@ -410,12 +632,13 @@ async function start(el, o, api, resolveReady) {
       uniform sampler2D tDiffuse; uniform sampler2D tAO; uniform float uScan; uniform float uOn;
       varying vec4 vUv; varying vec2 vUv2; varying vec3 vWorld;
       #include <logdepthbuf_pars_fragment>
+      ${SQUEEZE}
       void main(){
         #include <logdepthbuf_fragment>
         vec2 uvp = vUv.xy / vUv.w;
         // one clean sample: averaging a few offset ones showed up as double outlines
         vec3 r = texture2D(tDiffuse, uvp).rgb;
-        r /= 1.0 + 0.8 * max(r.r, max(r.g, r.b)); // rein in the bright lines so the name stays the brightest thing
+        // (the mirror holds squeezed light, which also keeps the name brighter than its reflection)
         vec2 p = vWorld.xz;
         float d = length((p - vec2(0.0, -0.3)) * vec2(0.62, 1.0));
         float fade = smoothstep(6.8, 0.8, d);
@@ -425,13 +648,13 @@ async function start(el, o, api, resolveReady) {
         vec2 gg = abs(fract(gp - 0.5) - 0.5) / max(gw, vec2(1e-4));
         float line = 1.0 - min(min(gg.x, gg.y), 1.0);
         float sx0 = (p.x - uScan) * 2.6; float scan = exp(-sx0 * sx0);
-        vec3 col = r * 0.42 * fade;
+        vec3 col = r * 0.46 * fade;
         float gd = length(vec2((p.x - 0.8) / 9.0, (-p.y - 5.0) / 6.0)) + 0.12;
         float behind = smoothstep(-0.9, -1.2, p.y) * step(-5.0, p.y);
         col += vec3(1.0) * line * 0.16 * (1.0 - smoothstep(0.25, 1.0, gd)) * behind * uOn;
         col += vec3(1.0, 0.62, 0.0) * scan * (0.08 + line * 0.9) * fade;
         col *= mix(0.12, 1.0, ao);
-        gl_FragColor = vec4(col, 1.0);
+        gl_FragColor = vec4(squeeze(col), 1.0);
       }`,
   };
   const floorGeo = new THREE.PlaneGeometry(14, 14);
@@ -470,10 +693,11 @@ async function start(el, o, api, resolveReady) {
       }`,
     fragmentShader: /* glsl */`
       varying float vI; varying float vHead;
+      ${SQUEEZE}
       void main(){
         float a = smoothstep(0.5, 0.05, length(gl_PointCoord - 0.5));
         vec3 col = mix(vec3(1.0), vec3(1.0, 0.72, 0.02), clamp(vHead, 0.0, 1.0));
-        gl_FragColor = vec4(col * vI * a, 1.0);
+        gl_FragColor = vec4(squeeze(col * vI * a), 1.0);
       }`,
   });
 
@@ -495,6 +719,11 @@ async function start(el, o, api, resolveReady) {
     geo.setAttribute("aRand", new THREE.BufferAttribute(rnd, 1));
     const pts = new THREE.Points(geo, pointMat);
     pts.frustumCulled = false;
+    pts.onBeforeRender = (rend) => {
+      rend.getCurrentViewport(view4);
+      pointMat.uniforms.uPixel.value = (view4.w / 900) * zoomNow;
+      pointMat.uniformsNeedUpdate = true;
+    };
     pts.renderOrder = 5;
     faceMesh.parent.add(pts);
   }
@@ -504,41 +733,133 @@ async function start(el, o, api, resolveReady) {
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
     uniforms: { uAlpha: { value: 0 } },
     vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-    fragmentShader: `uniform float uAlpha; varying vec2 vUv;
+    fragmentShader: `uniform float uAlpha; varying vec2 vUv; ${SQUEEZE}
       void main(){ float v = smoothstep(0.0,0.25,vUv.y) * smoothstep(1.0,0.55,vUv.y) * smoothstep(0.0,0.3,vUv.x) * smoothstep(1.0,0.7,vUv.x);
-      gl_FragColor = vec4(vec3(1.0,0.66,0.02) * v * uAlpha * 1.6, 1.0); }`,
+      gl_FragColor = vec4(squeeze(vec3(1.0,0.66,0.02) * v * uAlpha * 1.6), 1.0); }`,
   });
   const sheet = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.4), sheetMat);
   sheet.rotation.y = Math.PI / 2;
   sheet.position.set(-50, 1.0, -0.1);
   sheet.scale.set(1, 1, 1);
   scene.add(sheet);
-  const sheetLine = new THREE.Mesh(new THREE.PlaneGeometry(0.012, 2.4),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(MAIZE).multiplyScalar(6), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+  const sheetLine = makeLines([{ a: [0, -1.2, 0], b: [0, 1.2, 0], width: 0.012, normal: [0, 0, 0] }], MAIZE, 6);
+  sheetLine.material.uniforms.uAlpha.value = 0;
   sheetLine.position.copy(sheet.position);
   scene.add(sheetLine);
 
-  // ------------------------------------------------------------ post
-  const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
-  const composer = new EffectComposer(renderer, rt);
-  composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.26, 0, 1.0);
-  // Keep the glow close to the lines. The two widest layers are turned well down, because they
-  // spread a grey fog over the letter faces that made the whole logo look out of focus.
-  bloom.compositeMaterial.uniforms.bloomFactors.value = [1.0, 0.7, 0.35, 0.12, 0.05];
-  composer.addPass(bloom);
-  composer.addPass(new OutputPass());
+  // ------------------------------------------------------------ picture + glow
+  // picture: the scene with smoothed edges, at the screen's own resolution
+  // glow:    the bright parts of a small copy of the scene, blurred in halving steps and added back.
+  //          It is always made from the whole view at one size, so it looks the same on every
+  //          screen and at every zoom.
+  const HALF = { type: THREE.HalfFloatType, depthBuffer: false };
+  const picture = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+  const small = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
+  const GLOW = [0.5, 0.62, 0.42, 0.2, 0.07, 0.03]; // how much each step adds, tight to wide
+  const down = GLOW.map(() => new THREE.WebGLRenderTarget(1, 1, HALF));
+  const up = GLOW.map(() => new THREE.WebGLRenderTarget(1, 1, HALF));
+  const screenTri = new THREE.BufferGeometry();
+  screenTri.setAttribute("position", new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
+  const flatCam = new THREE.Camera();
+  const FLAT_VS = `varying vec2 vUv; void main(){ vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+  const pass = (uniforms, fragmentShader) => {
+    const m = new THREE.ShaderMaterial({ uniforms, fragmentShader, vertexShader: FLAT_VS, depthTest: false, depthWrite: false, toneMapped: false });
+    const mesh = new THREE.Mesh(screenTri, m);
+    mesh.frustumCulled = false;
+    return (target, values) => {
+      for (const k in values) uniforms[k].value = values[k];
+      renderer.setRenderTarget(target);
+      renderer.render(mesh, flatCam);
+    };
+  };
+  const exposure = { value: EXPOSURE }, glowSize = new THREE.Vector2(1, 1), cropUv = new THREE.Vector4(0, 0, 1, 1);
+  const px = new THREE.Vector2();
+  const texel = (t) => px.set(1 / t.width, 1 / t.height);
+  const shrink = pass({ tMap: { value: null }, uPx: { value: px }, uFirst: { value: 0 } }, /* glsl */`
+    uniform sampler2D tMap; uniform vec2 uPx; uniform float uFirst; varying vec2 vUv;
+    ${UNSQUEEZE}
+    vec3 tap(vec2 o){
+      vec3 c = texture2D(tMap, vUv + o * uPx).rgb;
+      if (uFirst < 0.5) return c;
+      c = unsqueeze(c);
+      return c * smoothstep(0.7, 1.2, max(c.r, max(c.g, c.b))); // only what is brighter than white glows
+    }
+    void main(){
+      vec3 c = tap(vec2(0.0)) * 0.125;
+      c += (tap(vec2(-1.0, -1.0)) + tap(vec2(1.0, -1.0)) + tap(vec2(-1.0, 1.0)) + tap(vec2(1.0, 1.0))) * 0.125;
+      c += (tap(vec2(-2.0, 0.0)) + tap(vec2(2.0, 0.0)) + tap(vec2(0.0, -2.0)) + tap(vec2(0.0, 2.0))) * 0.0625;
+      c += (tap(vec2(-2.0, -2.0)) + tap(vec2(2.0, -2.0)) + tap(vec2(-2.0, 2.0)) + tap(vec2(2.0, 2.0))) * 0.03125;
+      gl_FragColor = vec4(c, 1.0);
+    }`);
+  const grow = pass({ tMap: { value: null }, tOwn: { value: null }, uPx: { value: px }, uOwn: { value: 1 }, uRest: { value: 1 } }, /* glsl */`
+    uniform sampler2D tMap; uniform sampler2D tOwn; uniform vec2 uPx; uniform float uOwn; uniform float uRest; varying vec2 vUv;
+    vec3 tap(float x, float y){ return texture2D(tMap, vUv + vec2(x, y) * uPx).rgb; }
+    void main(){
+      vec3 c = tap(0.0, 0.0) * 4.0 + (tap(-1.0, 0.0) + tap(1.0, 0.0) + tap(0.0, -1.0) + tap(0.0, 1.0)) * 2.0
+             + tap(-1.0, -1.0) + tap(1.0, -1.0) + tap(-1.0, 1.0) + tap(1.0, 1.0);
+      gl_FragColor = vec4(c / 16.0 * uRest + texture2D(tOwn, vUv).rgb * uOwn, 1.0);
+    }`);
+  const finish = pass({
+    tPicture: { value: null }, tGlow: { value: null }, uGlowSize: { value: glowSize },
+    uCrop: { value: cropUv }, uGlow: { value: 0.3 }, toneMappingExposure: exposure,
+  }, /* glsl */`
+    uniform sampler2D tPicture; uniform sampler2D tGlow; uniform vec2 uGlowSize; uniform vec4 uCrop; uniform float uGlow;
+    varying vec2 vUv;
+    #include <tonemapping_pars_fragment>
+    ${UNSQUEEZE}
+    // smooth (bicubic) enlarging, so the glow shows no blocks when zoomed in
+    vec3 soft(vec2 uv){
+      vec2 p = uv * uGlowSize - 0.5, f = fract(p); p -= f;
+      vec2 f2 = f * f, f3 = f2 * f;
+      vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0, w3 = f3 / 6.0, w2 = 1.0 - w0 - w1 - w3;
+      vec2 g0 = w0 + w1, g1 = w2 + w3;
+      vec2 a = (p - 0.5 + w1 / g0) / uGlowSize, b = (p + 1.5 + w3 / g1) / uGlowSize;
+      return (texture2D(tGlow, a).rgb * g0.x + texture2D(tGlow, vec2(b.x, a.y)).rgb * g1.x) * g0.y
+           + (texture2D(tGlow, vec2(a.x, b.y)).rgb * g0.x + texture2D(tGlow, b).rgb * g1.x) * g1.y;
+    }
+    void main(){
+      vec3 c = unsqueeze(texture2D(tPicture, vUv).rgb) + soft(uCrop.xy + vUv * uCrop.zw) * uGlow;
+      c = AgXToneMapping(c);
+      gl_FragColor = sRGBTransferOETF(vec4(c, 1.0));
+      // a trace of noise, so the long fades to black do not show steps
+      gl_FragColor.rgb += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+    }`);
+
+  // When the visitor zooms in on the page, the canvas moves to the part that is on screen and draws
+  // only that, with all its pixels. null: the whole hero. Otherwise { x, y, w, h } in page pixels.
+  let crop = null;
+  function drawScene() {
+    floor.visible = false;
+    renderer.setRenderTarget(small);
+    renderer.render(scene, camera);
+    floor.visible = true;
+    if (crop) { camera.setViewOffset(viewW, viewH, crop.x, crop.y + liftNow, crop.w, crop.h); zoomNow = viewH / crop.h; }
+    renderer.setRenderTarget(picture);
+    renderer.render(scene, camera);
+    if (crop) { setLift(liftNow); zoomNow = 1; }
+
+    let from = small;
+    down.forEach((t, i) => { shrink(t, { tMap: from.texture, uPx: texel(from), uFirst: i ? 0 : 1 }); from = t; });
+    const n = GLOW.length - 1;
+    let acc = down[n], rest = GLOW[n];
+    for (let i = n - 1; i >= 0; i--) {
+      grow(up[i], { tMap: acc.texture, tOwn: down[i].texture, uPx: texel(acc), uOwn: GLOW[i], uRest: rest });
+      acc = up[i]; rest = 1;
+    }
+    finish(null, { tPicture: picture.texture, tGlow: acc.texture });
+  }
 
   // ------------------------------------------------------------ sizing + quality
-  // Each step is a pixel density for the picture and a share of it for the mirror in the floor.
-  // Sharpness is what people notice, so the mirror gives way first and the density stays at 1.5
-  // or more on high-density screens. The last step is only for machines that truly struggle.
+  // Each step is a share of the screen's own pixels for the picture, and a share of the picture for
+  // the mirror in the floor. Sharpness is what people notice, so the mirror gives way first. The
+  // last step is only for machines that truly struggle.
   const QUALITY = [
-    { density: 2, mirror: 1 },
-    { density: 2, mirror: 0.6 },
-    { density: 1.5, mirror: 0.6 },
+    { density: 1, mirror: 1 },
     { density: 1, mirror: 0.6 },
+    { density: 0.75, mirror: 0.6 },
+    { density: 0.5, mirror: 0.6 },
   ];
+  const MAX_PIXELS = 15e6; // a 5K screen
   const LOWEST = 2;       // the lowest step in normal use
   const SLOW = 1 / 40;    // seconds per frame that count as slow...
   const CRAWL = 1 / 18;   // ...and as a real struggle, which allows the last step
@@ -547,7 +868,8 @@ async function start(el, o, api, resolveReady) {
   let sizeKey = "", heldResize = false;
   function resize(force) {
     const w = Math.max(1, el.clientWidth), h = Math.max(1, el.clientHeight);
-    const dpr = Math.min(window.devicePixelRatio || 1, QUALITY[q].density);
+    const own = window.devicePixelRatio || 1;
+    const dpr = Math.min(Math.max(own * QUALITY[q].density, Math.min(1, own)), Math.sqrt(MAX_PIXELS / (w * h)));
     // Layout observers fire for many reasons (fonts arriving, the button settling). Skip the work
     // when nothing that matters changed, and while the letters are flying in, hold a change that
     // only moves the buttons until they land, so the picture never jumps mid-flight.
@@ -563,8 +885,13 @@ async function start(el, o, api, resolveReady) {
 
     renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
-    composer.setPixelRatio(dpr);
-    composer.setSize(w, h);
+    picture.setSize(canvas.width, canvas.height);
+    // on narrow screens the name is small and its lines thin, so its glow needs a finer copy
+    const fine = clamp(1100 / w, 1, 2.5), gw = Math.round(w * fine), gh = Math.round(h * fine);
+    small.setSize(gw, gh);
+    down.forEach((t, i) => t.setSize(Math.max(1, gw >> (i + 1)), Math.max(1, gh >> (i + 1))));
+    up.forEach((t, i) => t.setSize(down[i].width, down[i].height));
+    glowSize.set(up[0].width, up[0].height);
     const aspect = w / h;
     camera.aspect = aspect;
     // keep at least ~50 degrees across so the whole name fits on tall screens
@@ -574,9 +901,42 @@ async function start(el, o, api, resolveReady) {
     const hfov = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) * aspect);
     baseDist = Math.max(10.4, 5.6 / Math.tan(hfov / 2));
     frame(w, h);
-    pointMat.uniforms.uPixel.value = h * dpr / 900;
     floor.getRenderTarget().setSize(Math.round(w * dpr * mirror), Math.round(h * dpr * mirror));
+    if (crop) setCrop(zoomedPart());
     if (!running) renderOnce();
+  }
+
+  // Zoomed in (pinch): a browser only enlarges the pixels a canvas already has. So once the zoom
+  // settles, move the canvas onto the part that is on screen and draw just that at full detail.
+  function setCrop(c) {
+    crop = c;
+    const st = canvas.style;
+    st.inset = c ? "auto" : "";
+    st.left = c ? c.x + "px" : ""; st.top = c ? c.y + "px" : "";
+    st.width = c ? c.w + "px" : ""; st.height = c ? c.h + "px" : "";
+    const w = el.clientWidth, h = el.clientHeight;
+    if (c) cropUv.set(c.x / w, 1 - (c.y + c.h) / h, c.w / w, c.h / h); else cropUv.set(0, 0, 1, 1);
+  }
+  function zoomedPart() {
+    const vv = window.visualViewport;
+    if (!vv || vv.scale < 1.05) return null;
+    const r = el.getBoundingClientRect(), W = el.clientWidth, H = el.clientHeight;
+    const w = W / vv.scale, h = H / vv.scale;
+    const x = clamp(vv.offsetLeft - r.left, 0, W - w), y = clamp(vv.offsetTop - r.top, 0, H - h);
+    return { x, y, w, h };
+  }
+  let zoomTimer = 0;
+  function onZoom() {
+    if (!live || (!crop && !zoomedPart())) return;
+    // while fingers are moving, show the whole hero, so no edge of the moved canvas ever comes into view
+    if (crop) { setCrop(null); renderOnce(); }
+    clearTimeout(zoomTimer);
+    zoomTimer = setTimeout(() => { setCrop(zoomedPart()); renderOnce(); }, 160);
+  }
+  if (window.visualViewport) {
+    visualViewport.addEventListener("resize", onZoom);
+    visualViewport.addEventListener("scroll", onZoom);
+    addEventListener("scroll", onZoom, { passive: true });
   }
   const avoidEls = o.avoid ? [...document.querySelectorAll(o.avoid)] : [];
   // space from the top of the scene to the first element it must stay above
@@ -701,7 +1061,7 @@ async function start(el, o, api, resolveReady) {
     aimCamera(camera, TARGET, CAM_DIR, UP, baseDist * (1 + ex * 0.35),
       pSmooth.x * 0.22 + ex * 0.25, pSmooth.y * -0.08 + ex * 0.22, pSmooth.x * 0.25, ex * 0.6, tmpV);
     // the scene sinks into darkness as the page scrolls on to the introduction
-    renderer.toneMappingExposure = EXPOSURE * (1 - 0.75 * ex);
+    exposure.value = EXPOSURE * (1 - 0.75 * ex);
 
     // hover pick
     hovered = null;
@@ -730,7 +1090,7 @@ async function start(el, o, api, resolveReady) {
       const s = 0.6 + 0.4 * k;
       L.g.scale.copy(L.restS).multiplyScalar(s);
       const flash = T > land ? Math.exp(-(T - land) * 3.5) : 0;
-      if (L.edge) L.edge.emissiveIntensity = L.edgeBase * easeInOut(clamp((k - 0.3) / 0.6)) * (1 + flash * 1.2 + L.hover * 0.5);
+      if (L.edge) L.edge.uniforms.uI.value = L.edgeBase * easeInOut(clamp((k - 0.3) / 0.6)) * (1 + flash * 1.2 + L.hover * 0.5);
       if (L.face) {
         L.face.emissiveIntensity = flash * 0.25 + L.active * 1.4 + L.hover * 0.05;
       }
@@ -738,12 +1098,12 @@ async function start(el, o, api, resolveReady) {
 
     // plinth light + HUD
     const on = clamp(T / 1.4);
-    if (stripMat) stripMat.emissiveIntensity = stripBase * easeInOut(on) * (0.92 + 0.08 * Math.sin(time * 2.2));
+    if (stripMat) stripMat.uniforms.uI.value = stripBase * easeInOut(on) * (0.92 + 0.08 * Math.sin(time * 2.2));
     const hudOn = easeInOut(clamp((T - 0.5) / 1.6));
-    hudMats.forEach((m) => (m.opacity = hudOn));
+    hudMats.forEach((m) => (m.uniforms.uAlpha.value = hudOn));
     // drawing grid comes up with the plinth and fades as you scroll away
     wallMat.uniforms.uOn.value = hudOn * (1 - clamp(ex * 1.6));
-    horizonMat.uniforms.uOn.value = easeInOut(clamp((T - 0.9) / 1.2)) * (1 - clamp(ex * 1.6));
+    horizonMat.uniforms.uI.value = 0.9 * easeInOut(clamp((T - 0.9) / 1.2)) * (1 - clamp(ex * 1.6));
     floor.material.uniforms.uOn.value = hudOn;
 
     // lidar scan sweep every ~7 s
@@ -766,12 +1126,12 @@ async function start(el, o, api, resolveReady) {
     wallMat.uniforms.uPtrOn.value = damp(wallMat.uniforms.uPtrOn.value, pointerIn && !reduced ? 1 : 0, 3, dt);
     sheet.position.x = sheetLine.position.x = sx;
     sheetMat.uniforms.uAlpha.value = sOn * 0.5;
-    sheetLine.material.opacity = sOn;
+    sheetLine.material.uniforms.uAlpha.value = sOn;
   }
 
   function renderOnce() {
     update(reduced ? 1 : 0); // reduced motion: jump straight to each state
-    composer.render();
+    drawScene();
   }
 
   // ------------------------------------------------------------ loop (paused off-screen and in background tabs)
@@ -792,7 +1152,7 @@ async function start(el, o, api, resolveReady) {
     if (!introPlaying()) adapt(gap); // never while the letters fly in: new buffers cost a frame or two
     if (Math.abs(liftGoal - liftNow) > 0.05) setLift(damp(liftNow, liftGoal, 5, dt));
     update(dt);
-    composer.render();
+    drawScene();
     raf = requestAnimationFrame(tick);
   }
   // Adaptive quality. Slow frames do not always mean a slow graphics chip: a screen or a battery
@@ -858,11 +1218,11 @@ async function start(el, o, api, resolveReady) {
   else renderer.compile(scene, camera);
   renderOnce();
   const measure = async (n) => {
-    if (n !== q) { q = n; resize(true); composer.render(); await nextFrame(); }
+    if (n !== q) { q = n; resize(true); drawScene(); await nextFrame(); }
     const times = [];
     let prev = await nextFrame();
     for (let i = 0; i < 6; i++) {
-      composer.render();
+      drawScene();
       const now = await nextFrame();
       times.push((now - prev) / 1000);
       prev = now;
@@ -882,9 +1242,9 @@ async function start(el, o, api, resolveReady) {
         if (t <= Math.max(SLOW, atLow * 1.1)) { chosen = n; took = t; break; }
       }
     }
-    if (q !== chosen) { q = chosen; resize(true); composer.render(); }
+    if (q !== chosen) { q = chosen; resize(true); drawScene(); }
   }
-  api.warmup = { density: QUALITY[q].density, medianMs: Math.round(took * 10000) / 10 };
+  api.warmup = { density: QUALITY[q].density, pixels: canvas.width + "x" + canvas.height, medianMs: Math.round(took * 10000) / 10 };
   live = true;
   requestAnimationFrame(() => {
     el.classList.add("h3d-live");
