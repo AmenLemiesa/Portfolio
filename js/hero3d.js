@@ -672,7 +672,7 @@ async function start(el, o, api, resolveReady) {
         float sx0 = (p.x - uScan) * 2.6; float scan = exp(-sx0 * sx0);
         vec3 col = r * 0.46 * fade;
         float gd = length(vec2((p.x - 0.8) / 9.0, (-p.y - 5.0) / 6.0)) + 0.12;
-        float behind = smoothstep(-0.9, -1.2, p.y) * step(-5.0, p.y);
+        float behind = smoothstep(-0.9, -1.2, p.y) * smoothstep(-4.9, -4.8, p.y); // the horizon marks the far edge itself
         col += vec3(1.0) * line * 0.16 * (1.0 - smoothstep(0.25, 1.0, gd)) * behind * uOn;
         col += vec3(1.0, 0.62, 0.0) * scan * (0.08 + line * 0.9) * fade;
         col *= mix(0.12, 1.0, ao);
