@@ -5,10 +5,24 @@
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Amen Lemiesa</title>
+    <!-- Two openings, picked at random on every load: openings/calm (5 s, silent) and openings/film (18 s).
+         Add ?opening=calm or ?opening=film to the address to see a particular one. -->
+    <script>
+        var opening = new URLSearchParams(location.search).get("opening");
+        if (opening !== "calm" && opening !== "film") opening = Math.random() < 0.5 ? "calm" : "film";
+        document.documentElement.dataset.version = opening;
+        function openingFile(tag) { document.write(tag.replace("DIR", "openings/" + opening).replace("VER", "20261225b")); }
+    </script>
+    <script type="importmap">
+    { "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    } }
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Zen+Dots&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/style.css?v=20261215">
+    <script>openingFile('<link rel="stylesheet" href="DIR/style.css?v=VER">');</script>
     <link rel="icon" type="image/png" href="assets/logoDark.png">
 </head>
 <div class="expanded-item" id="expanded-item">
@@ -33,10 +47,20 @@
 </div>
 <body>
     <section class="hero-section has-3d" id = "hero">
-        <!-- 3D logo (js/hero3d.js). If WebGL is missing the SVG logo below shows instead. -->
+        <!-- 3D logo (openings/*/hero3d.js). If WebGL is missing the SVG logo below shows instead. -->
         <div id="hero3d" data-hero3d data-mobile="3d" data-avoid="#hero .controls"
              data-model="assets/3d/monolith.glb"
              data-model-fallback="assets/3d/monolith-plain.glb"></div>
+        <script>if (opening === "calm") document.getElementById("hero3d").dataset.opening = "true";</script>
+        <!-- Opening film (openings/film/film.js), used only when the film is picked. It ends by handing over to the live 3D logo behind it. -->
+        <div id="film" hidden>
+            <video id="film-video" muted playsinline preload="none" disablepictureinpicture aria-label="Opening film: the name Amen Lemiesa forms out of light"></video>
+            <div class="film-ui">
+                <button type="button" id="film-sound" class="film-btn">Sound on</button>
+                <button type="button" id="film-skip" class="film-btn">Skip</button>
+            </div>
+        </div>
+        <script>if (opening === "film") openingFile('<script src="DIR/film.js?v=VER"><\/script>');</script>
         <div class="logo-container">
             <svg class="logo-svg" viewBox="0 0 860 300" xmlns="http://www.w3.org/2000/svg">
                 <!-- Letter A (first letter) -->
@@ -242,13 +266,7 @@
             <a href="#hero" class="section-cta">Back to Top</a>
         </div>
     </section>
-    <script src="js/main.js?v=20261215" defer></script>
-    <script type="importmap">
-    { "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
-    } }
-    </script>
-    <script type="module" src="js/hero3d.js?v=20261220"></script>
+    <script>openingFile('<script src="DIR/main.js?v=VER" defer><\/script>');</script>
+    <script>openingFile('<script type="module" src="DIR/hero3d.js?v=VER"><\/script>');</script>
 </body>
 </html> 

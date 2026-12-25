@@ -57,12 +57,26 @@ function runAnimation() {
 const hero = document.getElementById('hero');
 const hero3dEl = document.getElementById('hero3d');
 if (hero3dEl) {
+    // The opening plays on arrival at the top of the page. A link to a section, a reload further down
+    // or reduced motion goes straight to the logo. The buttons wait until the opening lands.
+    const plays = !matchMedia('(prefers-reduced-motion: reduce)').matches && (location.hash.length < 2 || location.hash === '#hero') && window.scrollY < 40;
+    const showButtons = () => { hero.classList.remove('is-opening'); hero3dEl.dataset.opening = 'false'; };
+    if (plays && hero3dEl.dataset.opening === 'true') hero.classList.add('has-opening', 'is-opening');
+    else hero3dEl.dataset.opening = 'false';
+    hero3dEl.addEventListener('hero3d:settling', () => { animationBtn.classList.add('show'); showButtons(); });
+    hero3dEl.addEventListener('hero3d:fallback', showButtons);
     hero3dEl.addEventListener('hero3d:fallback', () => hero.classList.remove('has-3d'));
     hero3dEl.addEventListener('hero3d:ready', () => hero.classList.add('has-3d'));
-    // if the 3D files never load (offline, blocked CDN), show the SVG logo
-    setTimeout(() => {
-        if (!hero3dEl.classList.contains('h3d-live')) hero.classList.remove('has-3d');
-    }, 8000);
+    // if the 3D files never load (offline, blocked CDN), show the SVG logo after eight seconds.
+    // Only seconds in view count: a background tab does not start the 3D scene.
+    let waited = 0;
+    const giveUp = setInterval(() => {
+        if (hero3dEl.classList.contains('h3d-live')) { clearInterval(giveUp); return; }
+        if (document.hidden || hero3dEl.getBoundingClientRect().bottom < -200 || ++waited < 8) return;
+        clearInterval(giveUp);
+        hero.classList.remove('has-3d');
+        showButtons();
+    }, 1000);
 }
 
 // Animation button click handler

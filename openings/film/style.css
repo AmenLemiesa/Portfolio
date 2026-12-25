@@ -696,3 +696,138 @@ body {
     padding-top: clamp(48px, 9vh, 110px);
     padding-bottom: clamp(80px, 15vh, 170px);
 }
+
+/* ---------------------------------------------------------- opening film (js/film.js) */
+#hero > #film {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    background: #000;
+    overflow: hidden;
+}
+
+#hero > #film[hidden] {
+    display: none;
+}
+
+#film video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+/* a spark in the dark while the first seconds load */
+#film::before {
+    content: '';
+    position: absolute;
+    z-index: 1;
+    left: 50%;
+    top: 50%;
+    width: 6px;
+    height: 6px;
+    margin: -3px 0 0 -3px;
+    border-radius: 50%;
+    background: #ffe9a8;
+    box-shadow: 0 0 12px 3px #ffcb05;
+    animation: filmSpark 0.8s ease-in-out infinite alternate;
+}
+
+#film.is-playing::before,
+#film.is-over::before {
+    display: none;
+}
+
+@keyframes filmSpark {
+    from { opacity: 0.2; }
+    to { opacity: 1; }
+}
+
+/* the film fades off the live logo, which is drawn from the same spot underneath */
+#hero > #film.is-over {
+    opacity: 0;
+    pointer-events: none;
+}
+
+#film.is-over .film-ui {
+    visibility: hidden;
+}
+
+/* no fade-in of its own: under the film it has to be there at once */
+.hero-section.film-on #hero3d > canvas {
+    transition: none;
+}
+
+.film-ui {
+    position: absolute;
+    z-index: 2;
+    right: max(24px, env(safe-area-inset-right));
+    bottom: max(24px, env(safe-area-inset-bottom));
+    display: flex;
+    gap: 10px;
+    opacity: 0;
+    transition: opacity 0.5s ease 0.3s;
+}
+
+#film.is-playing .film-ui {
+    opacity: 1;
+}
+
+.film-btn {
+    min-height: 44px;
+    padding: 0 22px;
+    font: 13px/1 'Zen Dots', sans-serif;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.6);
+    border: 1px solid rgba(255, 255, 255, 0.55);
+    border-radius: 0;
+    cursor: pointer;
+    transition: color 0.2s, border-color 0.2s, background-color 0.2s;
+}
+
+#film-sound {
+    min-width: 136px;
+    color: #ffcb05;
+    border-color: #ffcb05;
+}
+
+.film-btn:hover {
+    color: #000;
+    background: #fff;
+    border-color: #fff;
+}
+
+#film-sound:hover {
+    color: #000;
+    background: #ffcb05;
+    border-color: #ffcb05;
+}
+
+.film-btn:focus-visible {
+    outline: 2px solid #ffcb05;
+    outline-offset: 3px;
+}
+
+/* the page's own button and arrow arrive with the logo, not over the film */
+.hero-section.film-on .controls {
+    visibility: hidden;
+}
+
+.hero-section.film-on .scroll-arrow {
+    animation: none;
+    visibility: hidden;
+}
+
+.hero-section.film-done .scroll-arrow {
+    animation-delay: 0.4s;
+}
+
+@media (max-width: 768px) {
+    .film-ui {
+        left: 20px;
+        right: 20px;
+        justify-content: space-between;
+    }
+}

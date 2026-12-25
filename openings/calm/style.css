@@ -1,0 +1,756 @@
+/* Paste all CSS from the <style> tag here */
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+:root {
+    --bg-color: #000000;
+    --text-color: #ffffff;
+    --highlight-color: #ffffff;
+    --stroke-color: #ffffff;
+    --accent-color: #ffffff;
+    --secondary-bg: #000000;
+}
+
+html {
+    scroll-behavior: smooth;
+}
+
+body {
+    background-color: var(--bg-color);
+    color: var(--text-color);
+    font-family: 'Zen Dots', sans-serif;
+    transition: background-color 0.3s ease, color 0.3s ease;
+    overflow-x: hidden;
+}
+
+/* Hero Section */
+.hero-section {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    padding: 20px;
+    position: relative;
+}
+
+.hero-section::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: -1;
+}
+
+.logo-container {
+    margin-bottom: 3rem;
+    animation: glowPulse 2s ease-in-out infinite alternate;
+}
+
+@keyframes glowPulse {
+    from { filter: drop-shadow(0 0 10px rgba(255, 255, 255, 0.3)); }
+    to { filter: drop-shadow(0 0 20px rgba(255, 255, 255, 0.5)); }
+}
+
+.logo-svg {
+    width: min(90vw, 80vh * 1.72);
+    height: auto;
+    max-width: none;
+    aspect-ratio: 860/300;
+}
+
+.letter {
+    fill: transparent;
+    stroke: var(--stroke-color);
+    stroke-width: 3;
+    cursor: pointer;
+    transition: all 0.4s ease;
+    opacity: 0;
+    filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.2));
+}
+
+.letter:hover {
+    fill: rgba(255, 255, 255, 0.2);
+    stroke: var(--highlight-color);
+}
+
+.letter.active {
+    fill: var(--highlight-color);
+    stroke: var(--highlight-color);
+    filter: drop-shadow(0 0 15px var(--highlight-color));
+    opacity: 1;
+}
+
+.letter.visible {
+    opacity: 1;
+}
+
+.controls {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2rem;
+    margin-top: 2rem;
+}
+
+.control-btn {
+    padding: 18px 40px;
+    background: linear-gradient(45deg, #1a1a1a, #2d2d2d);
+    color: var(--highlight-color);
+    border: 2px solid var(--highlight-color);
+    border-radius: 0;
+    cursor: pointer;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    font-family: 'Zen Dots', sans-serif;
+    transition: all 0.4s ease;
+    position: relative;
+    overflow: hidden;
+    opacity: 0;
+    transform: translateY(20px);
+    clip-path: polygon(10% 0%, 100% 0%, 90% 100%, 0% 100%);
+}
+
+.control-btn::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -100%;
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.3), transparent);
+    transition: left 0.6s;
+}
+
+.control-btn:hover::before {
+    left: 100%;
+}
+
+.control-btn:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 10px 30px rgba(255, 255, 255, 0.2);
+    background: linear-gradient(45deg, #2d2d2d, #1a1a1a);
+}
+
+.control-btn.show {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+/* Scroll Arrow */
+.scroll-arrow {
+    margin-top: 3rem;
+    opacity: 0;
+    animation: fadeInBounce 1s ease-out 3s forwards;
+}
+
+@keyframes fadeInBounce {
+    0% { opacity: 0; transform: translateY(-20px); }
+    50% { opacity: 1; transform: translateY(10px); }
+    100% { opacity: 1; transform: translateY(0); }
+}
+
+.arrow-container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    cursor: pointer;
+    transition: all 0.3s ease;
+}
+
+.arrow-container:hover {
+    transform: translateY(-5px);
+}
+
+.arrow-svg {
+    width: 60px;
+    height: 60px;
+    animation: pulse 2s infinite;
+}
+
+@keyframes pulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.1); opacity: 0.7; }
+}
+
+.arrow-text {
+    margin-top: 10px;
+    font-size: 14px;
+    letter-spacing: 2px;
+    color: var(--highlight-color);
+    text-transform: uppercase;
+    display: none;
+}
+
+/* Navigation Sections */
+.nav-section {
+    min-height: 100vh;
+    padding: 100px 50px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+}
+
+.nav-section:nth-child(even) {
+    background: var(--bg-color);
+}
+
+.nav-section:nth-child(odd) {
+    background: var(--bg-color);
+}
+
+.section-content {
+    text-align: center;
+    max-width: 800px;
+    opacity: 0;
+    transform: translateY(50px);
+    transition: all 0.8s ease;
+}
+
+.section-content.animate {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+.section-title {
+    font-size: clamp(3rem, 8vw, 6rem);
+    margin-bottom: 2rem;
+    color: var(--text-color);
+    letter-spacing: 3px;
+    text-transform: uppercase;
+    font-family: 'Zen Dots', sans-serif;
+}
+
+.section-description {
+    font-size: 1.2rem;
+    line-height: 1.8;
+    margin-bottom: 3rem;
+    opacity: 0.8;
+}
+
+.section-cta {
+    display: inline-block;
+    padding: 15px 35px;
+    border: 2px solid var(--highlight-color);
+    color: var(--highlight-color);
+    text-decoration: none;
+    text-transform: uppercase;
+    letter-spacing: 2px;
+    font-weight: 600;
+    transition: all 0.4s ease;
+    clip-path: polygon(10% 0%, 100% 0%, 90% 100%, 0% 100%);
+}
+
+.section-cta:hover {
+    background: var(--highlight-color);
+    color: var(--bg-color);
+    transform: translateY(-3px);
+    box-shadow: 0 10px 25px rgba(255, 255, 255, 0.3);
+}
+
+/* Typing Effect */
+.typing-container {
+    opacity: 0;
+    transform: translateY(20px);
+    transition: all 0.6s ease;
+}
+
+.typing-container.show {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+/* Project Boxes */
+.projects-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 2rem;
+    margin-top: 2rem;
+    max-width: 1000px;
+}
+
+.project-box {
+    background: rgba(255, 255, 255, 0.05);
+    border: 2px solid rgba(255, 255, 255, 0.2);
+    border-radius: 15px;
+    padding: 2rem;
+    text-align: left;
+    transition: all 0.4s ease;
+    opacity: 0;
+    transform: translateY(30px);
+}
+
+.project-box.animate {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+.project-box:hover {
+    transform: translateY(-10px);
+    border-color: var(--highlight-color);
+    box-shadow: 0 20px 40px rgba(255, 255, 255, 0.1);
+}
+
+.project-title {
+    font-size: 1.5rem;
+    color: var(--highlight-color);
+    margin-bottom: 1rem;
+    font-weight: 600;
+    font-family: 'Zen Dots', sans-serif;
+}
+
+.project-description {
+    font-size: 1rem;
+    line-height: 1.6;
+    margin-bottom: 1.5rem;
+    opacity: 0.8;
+}
+
+.project-status {
+    display: inline-block;
+    padding: 0.5rem 1rem;
+    background: rgba(255, 255, 255, 0.1);
+    border-radius: 20px;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--highlight-color);
+}
+
+/* Responsive Design */
+@media (max-width: 768px) {
+    .logo-svg {
+        width: min(95vw, 70vh * 1.72);
+        height: auto;
+    }
+
+    .control-btn {
+        padding: 15px 30px;
+        font-size: 14px;
+    }
+
+    .nav-section {
+        padding: 80px 30px;
+    }
+
+    .section-title {
+        font-size: clamp(2rem, 10vw, 4rem);
+    }
+
+    .section-description {
+        font-size: 1rem;
+    }
+
+    .projects-grid {
+        grid-template-columns: 1fr;
+        gap: 1.5rem;
+    }
+
+    .project-box {
+        padding: 1.5rem;
+    }
+}
+
+.section__text {
+    max-width: 760px;
+    margin-left: auto;
+    margin-right: auto;
+}
+
+.about-left {
+    text-align: center;
+}
+
+.about-description:empty {
+    margin: 0;
+}
+
+.section__text__p1 {
+    font-size: 1.1rem;
+    margin-bottom: 0.5rem;
+    opacity: 0.7;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    font-family: 'Zen Dots', sans-serif;
+}
+
+.title {
+    font-size: clamp(2.5rem, 5vw, 4rem);
+    margin-bottom: 1.5rem;
+    color: var(--highlight-color);
+    font-weight: 700;
+    line-height: 1.1;
+    font-family: 'Zen Dots', sans-serif;
+}
+
+.section__text__p2 {
+    font-size: 1.3rem;
+    margin-bottom: 2rem;
+    opacity: 0.85;
+    line-height: 1.6;
+    font-family: 'Zen Dots', sans-serif;
+}
+
+.highlight-text {
+    color: var(--highlight-color);
+    font-weight: 600;
+}
+
+.about-description {
+    font-size: 1rem;
+    line-height: 1.8;
+    opacity: 0.8;
+    margin-bottom: 2rem;
+    font-family: 'Zen Dots', sans-serif;
+}
+
+.btn-container {
+    display: flex;
+    gap: 1rem;
+    flex-wrap: wrap;
+    justify-content: center;
+}
+
+.btn-secondary {
+    padding: 12px 25px;
+    font-family: 'Zen Dots', sans-serif;
+    border: 2px solid rgba(255, 255, 255, 0.3);
+    background: transparent;
+    color: rgba(255, 255, 255, 0.7);
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: all 0.3s ease;
+    text-decoration: none;
+    font-size: 0.9rem;
+    letter-spacing: 1px;
+}
+
+.btn-secondary:hover {
+    border-color: var(--highlight-color);
+    color: var(--highlight-color);
+    transform: translateY(-2px);
+}
+
+.btn {
+    padding: 12px 25px;
+    font-family: 'Zen Dots', sans-serif;
+    border: 2px solid var(--highlight-color);
+    background: transparent;
+    color: var(--highlight-color);
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: all 0.3s ease;
+    clip-path: polygon(10% 0%, 100% 0%, 90% 100%, 0% 100%);
+}
+
+.btn-color-1:hover,
+.btn-color-2:hover {
+    background-color: var(--highlight-color);
+    color: var(--bg-color);
+    box-shadow: 0 0 10px rgba(255, 255, 255, 0.3);
+}
+
+#socials-container {
+    display: flex;
+    justify-content: center;
+    gap: 1.5rem;
+    margin-top: 2.5rem;
+}
+
+.icon {
+    width: 40px;
+    height: 40px;
+    cursor: pointer;
+    opacity: 0.8;
+    transition: all 0.3s ease;
+    background: white;
+    border-radius: 8px;
+    padding: 8px;
+    box-shadow: 0 4px 15px rgba(255, 255, 255, 0.1);
+}
+
+.icon:hover {
+    opacity: 1;
+    transform: scale(1.1) translateY(-2px);
+    box-shadow: 0 8px 25px rgba(255, 255, 255, 0.2);
+}
+
+@media (max-width: 768px) {
+    #socials-container {
+        margin-top: 2rem;
+    }
+}
+
+.control-btn, .section-title, .btn, .btn-secondary, .project-title, .about-description, .section__text__p1, .section__text__p2 {
+    font-family: 'Zen Dots', sans-serif;
+}
+
+.maize-glow {
+    color: #FFCB05;
+    text-shadow: 0 0 4px rgba(255, 203, 5, 0.35);
+    font-weight: 700;
+    transition: color 0.3s, text-shadow 0.3s;
+} 
+
+
+.Arduino-container {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 100%;
+  padding: 20px;
+}
+
+.Arduino-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 50px;
+  width: 70%;
+}
+
+.Arduino-item {
+  background-color: #2b2b2b;
+  padding: 20px;
+  border-radius: 10px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 1);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+  transition: transform 0.3s ease, box-shadow 0.3s ease;
+}
+
+.Arduino-item:hover .Arduino-image img {
+  transform: scale(0.95);
+  filter: brightness(110%);
+}
+
+.Arduino-image {
+  overflow: hidden;
+}
+
+.Arduino-image img {
+  width: 40vh;
+  border-radius: 10px;
+  margin-bottom: 20px;
+  transition: transform 0.3s ease, filter 0.3s ease;
+}
+
+.Arduino-description h3 {
+  margin-top: 0;
+  color: white;
+}
+
+.Arduino-description p {
+  color: #bbb;
+}
+
+.expanded-item {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) scale(0.8);
+  width: 80%;
+  height: 80%;
+  background-color: #1c1c1c;
+  border-radius: 10px;
+  box-shadow: 0 0 1000px rgba(0, 0, 0, 1);
+  overflow: hidden;
+  z-index: 10;
+  opacity: 0;
+  transition: all 0.3s ease;
+  display: none; /* Hide by default */
+  justify-content: center;
+  align-items: center;
+}
+
+.expanded-item.active {
+  display: flex; /* Show when active */
+  transform: translate(-50%, -50%) scale(1);
+  opacity: 1;
+}
+
+.expanded-content {
+  justify-content: center;
+  align-items: center;
+  display: flex;
+  flex-direction: row;
+  height: 100%;
+}
+
+.expanded-image img {
+  width: 100%;
+  height: auto;
+  border-radius: 10px 10px 0 0;
+}
+
+.expanded-description {
+  padding: 40px;
+}
+
+.expanded-description h3 {
+  margin-top: 0;
+  color: white;
+}
+
+.expanded-description p {
+  color: #bbb;
+}
+
+.close-button {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 30px;
+  height: 30px;
+  cursor: pointer;
+  transition: transform 0.3s ease;
+}
+
+.close-button img {
+  width: 100%;
+  height: 100%;
+}
+
+.close-button:hover {
+  transform: rotate(90deg);
+}
+
+.expanded-video iframe, .expanded-image {
+  margin: 2rem;
+  border: 2px solid #444; /* example of custom border */
+  border-radius: 2%; /* example of border radius */
+}
+
+.expanded-video, .expanded-image {
+  display: none; /* Hide by default */
+}
+
+.expanded-item.active .expanded-video, .expanded-image {
+  display: block; /* Show when the expanded item is active and there's a video source */
+}
+/* 3D hero (js/hero3d.js) */
+#hero3d {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+}
+
+.hero-section > :not(#hero3d) {
+    position: relative;
+    z-index: 1;
+}
+
+.hero-section.has-3d {
+    overflow: hidden;
+    justify-content: flex-end;
+    padding-bottom: 5vh;
+}
+
+.hero-section.has-3d .logo-container {
+    display: none;
+}
+
+/* phones: size the hero to the screen you can actually see, so the button stays above the browser bar */
+@supports (min-height: 100svh) {
+    .hero-section.has-3d {
+        min-height: 100svh;
+    }
+}
+
+/* the hero melts into the page instead of ending on a hard edge */
+.hero-section.has-3d::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 28vh;
+    background: linear-gradient(to bottom,
+        rgba(0, 0, 0, 0) 0%,
+        rgba(0, 0, 0, 0.04) 14%,
+        rgba(0, 0, 0, 0.13) 28%,
+        rgba(0, 0, 0, 0.27) 41%,
+        rgba(0, 0, 0, 0.44) 53%,
+        rgba(0, 0, 0, 0.62) 65%,
+        rgba(0, 0, 0, 0.78) 76%,
+        rgba(0, 0, 0, 0.9) 86%,
+        rgba(0, 0, 0, 0.97) 94%,
+        #000 100%);
+    pointer-events: none;
+    z-index: 0;
+}
+
+/* the introduction follows straight on from the hero, with no empty screen in between */
+.hero-section.has-3d + #about {
+    min-height: 0;
+    padding-top: clamp(48px, 9vh, 110px);
+    padding-bottom: clamp(80px, 15vh, 170px);
+}
+
+/* the opening (js/hero3d.js): the button and arrow stay out of sight until the name has arrived */
+.has-opening .controls {
+    transition: opacity 1.3s ease, visibility 0s;
+}
+
+/* its own transition covers every property, which would hold back the keyboard focus too */
+.has-opening .control-btn {
+    transition-property: opacity, transform, box-shadow;
+}
+
+.has-opening.is-opening .controls {
+    opacity: 0;
+    visibility: hidden;
+}
+
+.has-opening .scroll-arrow {
+    animation: arriveSoftly 1.4s ease 0.45s both;
+}
+
+.has-opening.is-opening .scroll-arrow {
+    animation: none;
+    visibility: hidden;
+}
+
+@keyframes arriveSoftly {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+/* while the 3D files load (if that takes a moment): a thin breathing line while the 3D files arrive */
+.has-opening #hero3d::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: min(180px, 40vw);
+    height: 1px;
+    margin-left: calc(min(180px, 40vw) / -2);
+    background: linear-gradient(90deg, transparent, #FFCB05, transparent);
+    opacity: 0;
+    animation: waitingLine 2.4s ease-in-out 0.8s infinite;
+    pointer-events: none;
+}
+
+.has-opening #hero3d.h3d-live::before {
+    visibility: hidden;
+    transition: visibility 0s 0.4s; /* the canvas fades in over it */
+}
+
+.hero-section:not(.has-3d) #hero3d::before {
+    display: none;
+}
+
+@keyframes waitingLine {
+    0%, 100% { opacity: 0; transform: scaleX(0.3); }
+    50% { opacity: 0.7; transform: scaleX(1); }
+}

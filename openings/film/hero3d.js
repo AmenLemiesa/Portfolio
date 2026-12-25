@@ -20,7 +20,7 @@
  * (readLines, LINE_VS/FS), and when the visitor zooms in, the canvas redraws just the part on
  * screen at full detail (setCrop).
  *
- * API: window.hero3d.replay(), .toggle(letterName), .ready (Promise)
+ * API: window.hero3d.replay(), .match(aspect), .glide(), .reveal(), .hold(bool), .toggle(letterName), .ready (Promise)
  * Fires "hero3d:ready" and "hero3d:fallback" events on the container.
  */
 
@@ -1071,7 +1071,77 @@ async function start(el, o, api, resolveReady) {
   let nextScan = INTRO_END + 0.35;
   if (reduced) T = 999;
 
-  api.replay = () => { if (!lettersPlaced) { placeLetters(); aimCamera(camera, TARGET, CAM_DIR, UP, baseDist, 0, 0, 0, 0, tmpV); } T = 0; nextScan = INTRO_END + 0.35; letters.forEach((L) => (L.activeTarget = 0)); wake(); };
+  api.replay = () => { if (!lettersPlaced) { placeLetters(); aimCamera(camera, TARGET, CAM_DIR, UP, baseDist, 0, 0, 0, 0, tmpV); } T = reduced ? 999 : 0; nextScan = INTRO_END + 0.35; letters.forEach((L) => (L.activeTarget = 0)); wake(); };
+  // The opening film (js/film.js) ends on this same model, so the live scene can take over without a cut:
+  //   match(aspect)  draw from exactly where the film's camera stands, underneath its last seconds
+  //   glide(fn)      then swing round to the page's own view in one move; fn runs when it is nearly there
+  //   reveal()       no film to match (it was skipped): just show the finished name
+  // In every case the letters start lit and cool to outlines, from left to right.
+  const FILM_POS = new THREE.Vector3(-0.0005, 1.2644, 10.04), FILM_Q = new THREE.Quaternion(-0.0353915, 0, 0, 0.9993735);
+  const FILM_TAN = Math.tan(THREE.MathUtils.degToRad(17)); // half the film's height of view, at 16:9
+  const GLIDE = 3.6, GOLD = new THREE.Color(1, 0.6, 0.05), WHITE = new THREE.Color(1, 1, 1);
+  const LIT = 0.6; // as bright as the letters are in the film
+  const filmProj = new THREE.Matrix4();
+  let filmAspect = 0, glideT = -1, heat = 0, glideDone = null; // filmAspect > 0 while the film's camera has any say; heat: gold in the edges
+  function lit(cool) {
+    held = false;
+    T = Math.max(T, INTRO_END + 1.5); nextScan = T + GLIDE + 3; scanT = 99; // everything landed, no scan under way
+    letters.forEach((L, i) => {
+      L.active = L.activeTarget = LIT;
+      clearTimeout(L.cooling);
+      if (cool) L.cooling = setTimeout(() => { L.activeTarget = 0; if (reduced) wake(); }, cool + i * 110);
+    });
+  }
+  api.match = (aspect) => { filmAspect = aspect; glideT = -1; heat = 1; lit(0); wake(); };
+  api.glide = (nearlyThere) => { glideDone = nearlyThere || null; glideT = reduced ? GLIDE : 0; lit(1300); wake(); };
+  api.reveal = () => { filmAspect = 0; heat = 0; camera.updateProjectionMatrix(); lit(700); wake(); };
+  // Stop drawing while something else covers the scene.
+  api.hold = (on) => { held = on; if (on) { filmAspect = 0; heat = 0; camera.updateProjectionMatrix(); sleep(); } else wake(); };
+  // Where the name sits in the picture (-1..1): its middle, its width, and how far away it is.
+  const NAME_MID = new THREE.Vector3(0, 0.62, 0), NAME_END = 4.15;
+  const seen = new THREE.Vector3(), turn = new THREE.Quaternion(), at = {};
+  function nameOnScreen(e, pos, quat, out) {
+    turn.copy(quat).invert();
+    const see = (x) => seen.set(x, NAME_MID.y, NAME_MID.z).sub(pos).applyQuaternion(turn);
+    const X = () => (e[0] * seen.x) / -seen.z - e[8], Y = () => (e[5] * seen.y) / -seen.z - e[9];
+    see(-NAME_END); const l = X(), ly = Y();
+    see(NAME_END); const r = X(), ry = Y();
+    see(0); out.mx = X(); out.my = Y();
+    out.x = (l + r) / 2; out.y = (ly + ry) / 2; out.w = r - l; out.d = -seen.z;
+    return out;
+  }
+  // Blend the page's camera with the film's. The film fills the hero like object-fit: cover, so the
+  // lens depends on both shapes. What is blended is the name as the visitor sees it (its
+  // middle, width and tilt); the camera's place is then solved from that, so the name never drifts or swells.
+  function followFilm(dt) {
+    if (glideT >= 0) glideT += dt;
+    const u = clamp(glideT / GLIDE), k = 1 - u * u * u * (u * (u * 6 - 15) + 10); // 1 = the film's view, 0 = the page's
+    heat = 1 - easeInOut(clamp((glideT - 0.3) / 2));
+    camera.updateProjectionMatrix();
+    if (u >= 0.7 && glideDone) { const tell = glideDone; glideDone = null; tell(); }
+    if (u >= 1) { filmAspect = 0; heat = 0; return; }
+    const wide = 16 / 9, tall = filmAspect < 1;
+    let tan = FILM_TAN * (tall ? (wide * 1.02) / filmAspect : 1);
+    if (camera.aspect > filmAspect) tan *= filmAspect / camera.aspect;
+    const top = camera.near * tan, right = top * camera.aspect;
+    filmProj.makePerspective(-right, right, top, -top, camera.near, camera.far);
+    const a = camera.projectionMatrix.elements, b = filmProj.elements;
+    const page = nameOnScreen(a, camera.position, camera.quaternion, {}), film = nameOnScreen(b, FILM_POS, FILM_Q, {});
+    const mix = (p, f) => p + (f - p) * k, geo = (p, f) => p * Math.pow(f / p, k); // geo: even steps in size
+    for (const n of [0, 5]) a[n] = geo(a[n], b[n]);
+    for (const n of [8, 9]) a[n] = mix(a[n], b[n]);
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+    camera.quaternion.slerp(FILM_Q, k);
+    const x = mix(page.x, film.x), y = mix(page.y, film.y), width = geo(page.w, film.w);
+    let sx = mix(page.mx, film.mx), sy = mix(page.my, film.my), d = geo(page.d, film.d);
+    for (let n = 0; n < 6; n++) {
+      seen.set((sx + a[8]) * d / a[0], (sy + a[9]) * d / a[5], -d).applyQuaternion(camera.quaternion);
+      camera.position.copy(NAME_MID).sub(seen);
+      const now = nameOnScreen(a, camera.position, camera.quaternion, at);
+      sx += x - now.x; sy += y - now.y; d *= now.w / width;
+    }
+    camera.updateMatrixWorld();
+  }
   api.toggle = (n) => { const L = letters.find((x) => x.name === n); if (L) { L.activeTarget = L.activeTarget ? 0 : 1; wake(); } };
 
   const tmpQ = new THREE.Quaternion(), idQ = new THREE.Quaternion();
@@ -1087,6 +1157,7 @@ async function start(el, o, api, resolveReady) {
     // camera: orbit a little with the pointer, rise and pull back with scroll
     aimCamera(camera, TARGET, CAM_DIR, UP, baseDist * (1 + ex * 0.35),
       pSmooth.x * 0.22 + ex * 0.25, pSmooth.y * -0.08 + ex * 0.22, pSmooth.x * 0.25, ex * 0.6, tmpV);
+    if (filmAspect) followFilm(dt);
     // the scene sinks into darkness as the page scrolls on to the introduction
     exposure.value = EXPOSURE * (1 - 0.75 * ex);
 
@@ -1118,6 +1189,7 @@ async function start(el, o, api, resolveReady) {
       L.g.scale.copy(L.restS).multiplyScalar(s);
       const flash = T > land ? Math.exp(-(T - land) * 3.5) : 0;
       if (L.edge) L.edge.uniforms.uI.value = L.edgeBase * easeInOut(clamp((k - 0.3) / 0.6)) * (1 + flash * 1.2 + L.hover * 0.5);
+      if (L.edge) { L.edge.uniforms.uColor.value.copy(WHITE).lerp(GOLD, heat); L.edge.uniforms.uI.value *= 1 + heat * 1.2; }
       if (L.face) {
         L.face.emissiveIntensity = flash * 0.25 + L.active * 1.4 + L.hover * 0.05;
       }
@@ -1162,6 +1234,7 @@ async function start(el, o, api, resolveReady) {
   }
 
   // ------------------------------------------------------------ loop (paused off-screen and in background tabs)
+  let held = !!window.heroHeld; // the film may already be covering the scene
   let running = false, visible = true, live = false, last = 0, raf = 0, ema = 1 / 60;
   const introPlaying = () => T > -1 && T < INTRO_END + 0.3;
   // (named tick, not frame: a second function called frame here replaced the framing function
@@ -1218,7 +1291,7 @@ async function start(el, o, api, resolveReady) {
     }
   }
   function wake() {
-    if (!live) return;
+    if (!live || held) return;
     if (reduced) { renderOnce(); return; }
     if (running || !visible || document.hidden) return;
     running = true;
