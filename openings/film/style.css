@@ -787,22 +787,10 @@ body {
     transition: color 0.2s, border-color 0.2s, background-color 0.2s;
 }
 
-#film-sound {
-    min-width: 136px;
-    color: #ffcb05;
-    border-color: #ffcb05;
-}
-
 .film-btn:hover {
     color: #000;
     background: #fff;
     border-color: #fff;
-}
-
-#film-sound:hover {
-    color: #000;
-    background: #ffcb05;
-    border-color: #ffcb05;
 }
 
 .film-btn:focus-visible {
@@ -828,6 +816,6 @@ body {
     .film-ui {
         left: 20px;
         right: 20px;
-        justify-content: space-between;
+        justify-content: flex-end;
     }
 }

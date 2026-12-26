@@ -67,7 +67,7 @@ if (hero3dEl) {
 
 // Animation button click handler
 animationBtn.addEventListener('click', () => {
-    if (window.film && window.film.play && window.film.play({ sound: true })) return; // the opening film, with sound
+    if (window.film && window.film.play && window.film.play({ replay: true })) return; // the opening film again
     runAnimation();
     if (window.hero3d) window.hero3d.replay();
     

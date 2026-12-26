@@ -1216,7 +1216,7 @@ async function start(el, o, api, resolveReady) {
   function openTell() { if (!told) { told = true; el.dispatchEvent(new CustomEvent("hero3d:settling")); } }
   // Nobody has to wait for it: any sign of wanting to get on speeds the same move up.
   const HURRY = ["wheel", "touchmove", "pointerdown", "keydown", "scroll"];
-  const onHurry = (e) => { if (e.type === "scroll" ? scrollY < 8 : e.metaKey || e.ctrlKey || e.altKey) return; if (opening && live) { if (O < OPEN_END) rushTo = 5; openTell(); } };
+  const onHurry = (e) => { if (e.type === "scroll" ? scrollY < 8 : e.metaKey || e.ctrlKey || e.altKey) return; if (opening && live) { if (O < OPEN_END) { if (rushTo !== 5) dispatchEvent(new CustomEvent("opening:skipped")); rushTo = 5; } openTell(); } };
   if (opening) HURRY.forEach((n) => addEventListener(n, onHurry, { passive: true }));
   function openEnd() {
     openLight(99);
@@ -1250,6 +1250,7 @@ async function start(el, o, api, resolveReady) {
     let own = 1, grid = 1; // how far the page's own movements (pointer, scroll, drift) are switched on
     if (opening && live) {
       const before = O;
+      if (!before) dispatchEvent(new CustomEvent("opening:shown")); // for js/track.js
       rush = damp(rush, rushTo, 4, dt);
       O += dt * rush;
       own = ramp(O, OPEN_END, OPEN_TAIL); grid = openLight(O);

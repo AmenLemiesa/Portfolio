@@ -5,14 +5,15 @@
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Amen Lemiesa</title>
-    <!-- Two openings, picked at random on every load: openings/calm (5 s, silent) and openings/film (18 s).
+    <!-- Two openings, picked at random on every load: openings/calm (5 s) and openings/film (18 s). Both are silent.
          Add ?opening=calm or ?opening=film to the address to see a particular one. -->
     <script>
         var opening = new URLSearchParams(location.search).get("opening");
         if (opening !== "calm" && opening !== "film") opening = Math.random() < 0.5 ? "calm" : "film";
         document.documentElement.dataset.version = opening;
-        function openingFile(tag) { document.write(tag.replace("DIR", "openings/" + opening).replace("VER", "20261225b")); }
+        function openingFile(tag) { document.write(tag.replace("DIR", "openings/" + opening).replace("VER", "20261226")); }
     </script>
+    <script src="js/track.js?v=20261226"></script>
     <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
@@ -56,7 +57,6 @@
         <div id="film" hidden>
             <video id="film-video" muted playsinline preload="none" disablepictureinpicture aria-label="Opening film: the name Amen Lemiesa forms out of light"></video>
             <div class="film-ui">
-                <button type="button" id="film-sound" class="film-btn">Sound on</button>
                 <button type="button" id="film-skip" class="film-btn">Skip</button>
             </div>
         </div>

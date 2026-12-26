@@ -1,19 +1,19 @@
 /*
  * film.js : the opening film, then the live 3D logo.
  *
- * On arrival the film plays without sound (browsers only allow sound after a click). "Sound on" adds
- * the score, "Skip" goes straight to the logo, and >> INITIALIZE replays the film with sound.
+ * The film plays on arrival. It has no sound. "Skip" goes straight to the logo, and >> INITIALIZE
+ * replays the film.
  *
  * The end is one unbroken shot. From STILL on, the film's camera stands perfectly still, and the live logo
- * is drawn underneath it from the same spot (hero3d.match). The film fades off it, and on the last
- * chord the live camera swings round to the page's own view (hero3d.glide).
+ * is drawn underneath it from the same spot (hero3d.match). The film fades off it, and then
+ * the live camera swings round to the page's own view (hero3d.glide).
  *
  * It does not play by itself for visitors who prefer reduced motion, who save data, who follow a link
  * to a section (#projects), or whose browser blocks autoplay. They get the 3D logo as before.
  */
 (function () {
   const STILL = 17.4;         // seconds: the film's camera has come to rest
-  const GONE = 18.35;         // seconds: the film has faded off, through the last chord at 18.0
+  const GONE = 18.35;         // seconds: the film has faded off
   const START_TIMEOUT = 7000; // ms to wait for the first frame on a slow connection
   const FILMS = {
     wide: { aspect: 16 / 9, name: "assets/film/intro-wide" },
@@ -21,15 +21,14 @@
   };
   // sharpest first: the browser takes the first one it can play
   const FORMATS = [
-    ["-hevc.mp4", 'video/mp4; codecs="hvc1.2.4.L150.90, mp4a.40.2"'],
-    ["-av1.mp4", 'video/mp4; codecs="av01.0.12M.10, mp4a.40.2"'],
+    ["-hevc.mp4", 'video/mp4; codecs="hvc1.2.4.L150.90"'],
+    ["-av1.mp4", 'video/mp4; codecs="av01.0.12M.10"'],
     [".mp4", "video/mp4"],
   ];
 
   const hero = document.getElementById("hero");
   const root = document.getElementById("film");
   const video = document.getElementById("film-video");
-  const soundBtn = document.getElementById("film-sound");
   const skipBtn = document.getElementById("film-skip");
   const stage = document.getElementById("hero3d");
   if (!hero || !root || !video || !video.canPlayType("video/mp4")) return;
@@ -47,9 +46,7 @@
     if (!go()) document.addEventListener("DOMContentLoaded", go, { once: true });
   }
 
-  function label() {
-    soundBtn.textContent = video.muted ? "Sound on" : "Sound off";
-  }
+  const tell = (what) => dispatchEvent(new CustomEvent("opening:" + what)); // for js/track.js
 
   const liveReady = () => live && live.match && stage.classList.contains("h3d-live");
 
@@ -61,7 +58,7 @@
       live.match(shape.aspect); // start drawing a little early, so it is up to speed when it shows
     }
     if (!fading && t >= STILL && hero.classList.contains("film-match")) {
-      // normally this runs through the last chord; if the 3D scene came late, the last frame has been waiting
+      // if the 3D scene came late, the last frame has been waiting
       fading = true;
       const ms = Math.max(700, (GONE - t) * 1000);
       root.style.transition = `opacity ${ms}ms cubic-bezier(0.45, 0, 0.55, 1)`;
@@ -108,6 +105,7 @@
   // Leave early: straight to the logo.
   function finish(skipped) {
     if (!on) return;
+    if (skipped && !byUser && !video.ended) tell("skipped");
     leave();
     root.style.transition = "opacity 500ms ease";
     root.classList.add("is-over");
@@ -129,7 +127,7 @@
     logo((api) => { if (on) return; if (api.hold) api.hold(false); api.replay(); });
   }
 
-  function play({ sound = false } = {}) {
+  function play({ replay = false } = {}) {
     if (on) return true;
     on = true;
     clearTimeout(tidy);
@@ -141,15 +139,14 @@
       video.src = want.name + fit[0];
     } else { video.pause(); video.currentTime = 0; }
     video.preload = "auto";
-    video.muted = !sound;
-    label();
+    video.muted = true; // browsers only start a video by themselves when it is muted
     root.style.transition = "";
     root.classList.remove("is-over", "is-playing");
     hero.classList.remove("film-done", "film-match");
     root.hidden = false;
     hero.classList.add("film-on");
-    byUser = sound;
-    if (sound) skipBtn.focus({ preventScroll: true });
+    byUser = replay;
+    if (replay) skipBtn.focus({ preventScroll: true });
     window.heroHeld = true;
     logo((api) => { live = api; if (on && api.hold && !hero.classList.contains("film-match")) api.hold(true); });
     watchdog = setTimeout(giveUp, START_TIMEOUT);
@@ -161,6 +158,7 @@
   video.addEventListener("playing", () => {
     if (!on) return;
     clearTimeout(watchdog);
+    if (!root.classList.contains("is-playing") && !byUser) tell("shown");
     root.classList.add("is-playing");
     cancelAnimationFrame(raf);
     raf = requestAnimationFrame(watch);
@@ -171,18 +169,13 @@
     const plain = shape.name + ".mp4";
     if (!video.src.endsWith("/" + plain)) { video.src = plain; video.play().catch(() => {}); } else giveUp();
   });
-  // the last chord rings on under the live logo
+  // the film has run out
   video.addEventListener("ended", () => {
     if (!on) { root.hidden = true; return; }
     // the last frame is waiting for the 3D scene; don't let it wait for ever
     setTimeout(() => { if (on && video.ended && !liveReady()) finish(true); }, 5000);
   });
 
-  soundBtn.addEventListener("click", () => {
-    video.muted = !video.muted;
-    if (!video.muted && video.currentTime < 6) video.currentTime = 0; // hear it from the top
-    label();
-  });
   skipBtn.addEventListener("click", () => finish(true));
   addEventListener("keydown", (e) => { if (e.key === "Escape") finish(true); });
 
